@@ -2,6 +2,27 @@
   "format": 1,
   "apps": [
     {
+      "id": "badapple1",
+      "name": "BAD APPLE 1",
+      "version": "1.0",
+      "file": "apps/badapple1/1.0/BADAPPLE1.app",
+      "size": 4335,
+      "codeSize": 1448,
+      "assetSize": 2823,
+      "sha256": "f5cb02659decd07f82a2120cde3f54b8d7fdcc3b9a2393c1a968a5c541a876df",
+      "api": 2,
+      "caps": 0,
+      "category": "demos",
+      "author": "CD4OGN",
+      "owner": "lu-meiagui",
+      "description": "BAD APPLE APP(s)!! for version V6.0.0 && V7.0.0 (Full video in .app on GitHub)",
+      "source": "https://github.com/lu-meiagui/BAD-APPLE-F4HWN-APP",
+      "firmware": "F4HWN v7.0.0",
+      "screen": "/5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ/w8JCQ8PCQkPDwkJDw8JCQ8PCQkPDwkJD/+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//CQkPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf8PCQkPDwkJDw8JCQ//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ/w8JCQ8PCQkPAAAAAAAAAAAAAAAADwkJD/+Zmf//mZn/8JCQ8P+Zmf//mZn//5mZ//+Zmf//mZn//5mZ/w8JCQ8PCQkP/5mZ//+Zmf/wkJDwAAAAAAAAAAD/mZn/AAAAAPCQkPDwkJDwAAAAAP+Zmf//mZn/DwkJD/+Zmf8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8JCQ8AAAAADwkJD/+Zmf8PCQkPDwkJD/+Zmf8AAAAADwkJDw8JCQ8AAAAA8JCQ8PCQkPD/mZn//5mZ//+Zmf/wkJDw/5mZ//+Zmf8AAAAA/5mZ//CQkPAAAAAADwkJDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPCQkPAAAAAA/5mZ//CQkPAAAAAA/5mZ//CQkPD/mZn//5mZ//CQkPD/mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ/w8JCQ8PCQkPDwkJDwAAAADwkJDw8JCQ8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP+Zmf/wkJDw8JCQ8AAAAAAPCQkPDwkJDw8JCQ//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn//5mZ//+Zmf//mZn/8JCQ8PCQkPDwkJDw8JCQ8P+Zmf//mZn//5mZ//+Zmf8PCQkPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP+Zmf//mZn//5mZ//+Zmf//mZn/8JCQ8PCQkPD/mZn//5mZ//+Zmf//mZn//5mZ/w==",
+      "issue": 83,
+      "published": "2026-12-05T13:36:02Z"
+    },
+    {
       "id": "bandscan",
       "name": "BandScan",
       "version": "1.0",
@@ -737,5 +758,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-05T05:01:19Z"
+  "updated": "2026-12-05T13:36:02Z"
 }
