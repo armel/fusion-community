@@ -2,6 +2,27 @@
   "format": 1,
   "apps": [
     {
+      "id": "aprslinked",
+      "name": "APRS Link Ed",
+      "version": "0.1",
+      "file": "apps/aprslinked/0.1/APRSLinkEd.app",
+      "size": 7162,
+      "codeSize": 3396,
+      "assetSize": 3702,
+      "sha256": "1e11f2367cba151e6ea6e78a934bfc11c4f89ff09571a42fc48be26088f26cc8",
+      "api": 3,
+      "caps": 32,
+      "category": "radio",
+      "author": "TA6YCE",
+      "owner": "RedLighterr",
+      "description": "Beacon profile editor for APRS Link: callsign, SSID, position, path, symbol, comment. Based on APRS Edit. Install with APRS Link + Link TX.",
+      "source": "https://github.com/RedLighterr/uv-k1-k5v3-firmware-custom/blob/v6.3.0-work/App/apps/aprslinked/README.md",
+      "firmware": "F4HWN v6.3.0",
+      "screen": "wYC+oKCAor6igL6cvoC+iLaAgICAgL6qqoC+opyAor6igIK+goDB///////5x/n/493d/8HV1f//////98P1///F///b59v//////////////////7+9gL+//8G+vr6+wf/Bvr6+vsH/nOz3+52e/8HdvqKivqKivqKivqKivoD///////////////////////////////////////////////////////////////8A///////////////////////////////////////////////////////////////////////////////////////////////////////////Bvr6+vt3/x7u7u8f//4P7g/uH//+D+4P7h/////+fn////////////////////wD/////////////////////////////////////////////////////////////////////////////////////////////////////////BwP7+/vj5///X19fXx8/////+wMD///////7AwP/////////////////////////AP///////////////////////////v6A/v7//4H29vb2gf/Btra2ts3/+PeP9/j//8G+vr6+3f+Atra2tr7////////////////////////48Pf39/H5//jw9/f38PD////38PD3//////fw8Pf///////////////////////8A///////////////////////////////////////////////////////////////////////////////////////////////////////////Ztra2ts3/2ba2trbN/76+gL6+//+Avr6+vsH//////////////////////////wD/////////////////////////////////////////////////////////////////////////////////////////////////////////v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//AP///////////////////////////////////////////////////////////////////////////////////////////////////////////////////7+9gL+//7/f7/f7/f/+/o72+vz///////////////////////////8A/////////////////////////////////////////////////////////////////////////////////////////////////////////w==",
+      "issue": 90,
+      "published": "2026-12-07T13:19:55Z"
+    },
+    {
       "id": "aprslinktx",
       "name": "APRS Link TX",
       "version": "0.1",
@@ -842,5 +863,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-07T13:19:39Z"
+  "updated": "2026-12-07T13:19:55Z"
 }
