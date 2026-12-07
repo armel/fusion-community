@@ -191,6 +191,27 @@
       "published": "2026-12-06T00:20:09Z"
     },
     {
+      "id": "cssfinder",
+      "name": "CSS Finder",
+      "version": "0.1",
+      "file": "apps/cssfinder/0.1/CSSFinder.app",
+      "size": 3274,
+      "codeSize": 3084,
+      "assetSize": 126,
+      "sha256": "2610d63f08efc54d882f5a5490a7db4594597e953fc9e84dab4c90e31aa2b81a",
+      "api": 3,
+      "caps": 0,
+      "category": "radio",
+      "author": "TA6YCE",
+      "owner": "RedLighterr",
+      "description": "Detects CTCSS tones and DCS codes on FM signals, keeps recent results, and writes a selected code to the VFO. Receive-only.",
+      "source": "https://github.com/RedLighter/uv-k1-k5v3-firmware-custom/blob/v6.3.0-work/App/apps/cssfinder/README.md",
+      "firmware": "F4HWN v6.3.0",
+      "screen": "wYCcoqKApKqSgKSqkoCAgICAvoqKgKK+ooC+nL6AvqKcgL6qqoC+mqyAwf//////+cf5/+Pd3f/B1dX//////////////////////////////////7+9gL+//8G+vr6+wf/Bvr6+vsH/nOz3+52e/8HdvqKivqKivqKivqKivoD///////////////////////////////////////////////8PB7O7uzt///v7+3sbg+P///////////8HA/v7+wMH////////////AwO/v78DA//f399fH5/f//////////////////////////////////////////////////////////////////////////////////////////////////jw9/f38Pj////x8P7////////z8/////jw9/f38Pj////////////w8P////Dw//Px9Pb39/f/////////////////////////////////////////////////////////////wb6+vr7d//7+gP7+///Bvr6+vt3/2ba2trbN/9m2tra2zf///////////////////4P7g/uH///Hq6urt///36urq4f///erq6vf////////////wba2trbN/8G2tra2zf///5+f////yba2trbJ//////////+71+///////4eri/+b6/P//7///4e7w///////g++D/5eHp/////////////////////////////////+3z7f/m6u3/////////////////////////////////////////////////4Pr6///1///g++T/4Orq//zj/P/t6vb////////////4O7x/+Hu8P/m6u3/7ur1/+Dx4P///////////////////////////////////////////+3z7f/94P/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////v7+//g6uD/4Org//Pt4P/g6vX/4fHh/////////////////////////////////////////////////////////////////////////////////////////////eD///j74P/o6vb//+///+bq7f/o6vb/4e7w/+Hu8P/h7vD/w==",
+      "issue": 92,
+      "published": "2026-12-07T16:03:54Z"
+    },
+    {
       "id": "cwpractice",
       "name": "CW PRACTICE",
       "version": "1.2",
@@ -884,5 +905,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-07T13:20:11Z"
+  "updated": "2026-12-07T16:03:54Z"
 }
