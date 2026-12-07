@@ -2,6 +2,27 @@
   "format": 1,
   "apps": [
     {
+      "id": "aprslink",
+      "name": "APRS Link",
+      "version": "0.1",
+      "file": "apps/aprslink/0.1/APRSLink.app",
+      "size": 7916,
+      "codeSize": 4020,
+      "assetSize": 3832,
+      "sha256": "c1058a067901428a694a830bfc6144baa92b8b0314400241786a3937c81bcb37",
+      "api": 3,
+      "caps": 0,
+      "category": "radio",
+      "author": "TA6YCE",
+      "owner": "RedLighterr",
+      "description": "APRS RX that also sends: PTT beacons after a clear-channel wait, then returns to listening. Based on APRS RX/TX. Needs APRS Link TX + Ed.",
+      "source": "https://github.com/RedLighterr/uv-k1-k5v3-firmware-custom/blob/v6.3.0-work/App/apps/aprslink/README.md",
+      "firmware": "F4HWN v6.3.0",
+      "screen": "wYC+oKCAor6igL6cvoC+iLaAgICAgL6arIC2iLaAwf/////////BgL6YvoC8iryAor6igIK+goDB/////////////////////////////////////7+9gL+//8G+vr6+wf/Bvr6+vsH/nOz3+52e/8HdvqKivqKivqKivqKivoD///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9////////n4wEBAf///////38/H4/H4/EBAQH///9/Px+Px+PxAQEB////////gwEBeXl5eQEBg////wMBAfn5+fkBAQP///8DAQH5+fn5AQED/////////////////////////////////////////////////////////////////////5+fgICAn5//////8PDw8/Pz84CAgP////Dw8PPz8/OAgID/n5+f///AgICenp6egIDA////wICAn5+fn4CAwP///8CAgJ+fn5+AgMD//8G+vr6+wf/Bvr6+vsH/////////////////////////////////////////////////////////////////////////////////////////////////+cf5/+Pd3f/B1dX///////fD9f//xf//2+fb/////////////////////////////////////////////////////////////////////////////////w==",
+      "issue": 91,
+      "published": "2026-12-07T13:20:11Z"
+    },
+    {
       "id": "aprslinked",
       "name": "APRS Link Ed",
       "version": "0.1",
@@ -863,5 +884,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-07T13:19:55Z"
+  "updated": "2026-12-07T13:20:11Z"
 }
