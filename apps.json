@@ -2,6 +2,27 @@
   "format": 1,
   "apps": [
     {
+      "id": "aprslinktx",
+      "name": "APRS Link TX",
+      "version": "0.1",
+      "file": "apps/aprslinktx/0.1/APRSLinkTX.app",
+      "size": 6433,
+      "codeSize": 3144,
+      "assetSize": 3225,
+      "sha256": "f22da8ca0bb3a866d86bc0fe048b05f7802148050674849c84101898a4c58938",
+      "api": 3,
+      "caps": 32,
+      "category": "radio",
+      "author": "TA6YCE",
+      "owner": "RedLighterr",
+      "description": "Sender for APRS Link: sends the beacon when APRS Link asks and hands back. Tone level/twist settings. Install with APRS Link + APRS Link Ed.",
+      "source": "https://github.com/RedLighterr/uv-k1-k5v3-firmware-custom/blob/v6.3.0-work/App/apps/aprslinktx/README.md",
+      "firmware": "F4HWN v6.3.0",
+      "screen": "wYC+oKCAor6igL6cvoC+iLaAgICAgIK+goC2iLaAwf////////////nH+f/j3d3/wdXV///////3w/X//8X//9vn2///////78+Pz+///////////7+9gL+//8G+vr6+wf/Bvr6+vsH/nOz3+52e/8HdvqKivqKivqKivqKivoD//PyAgPz8/4GA5OSAgf/BgJSUhM3/+PCHh/D4/8GAnJycyf+AgJSUlJz//+fn5+f///z8jITw+P//////////////////////////////////////////////////////////////////////////////////////////////////vt3r9///gfb29vaB/4D29vb2+f+erra6vL7/gPfz7d6//9i6urq6xv//v5/f////wL/Pz7/A/76+gL6+//+Avr6+vsH/gLa2tra+//+/vYC/v///9/f39////7+9gL+//////////////////////////////////////////+fr7e6A7//Jtra2tsn//////////9i6urq6xv/Bvr6+vsH///+fn////7m2trbW4f/Bvr6+vsH/gP379++A//////////////////////////////////////////////////////////////////////////////////////9/wT6+Pr5B/0G+Pr4+wX+dLq42tjn/f/9//3//f/8/vQC/P/9Btja2Ns1//3+fH/9//x2uLrY2uX/YOro6ukb/ALY2tja+f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9////////n4wEBAf///////38/H4/H4/EBAQH///9/Px+Px+PxAQEB////////gwEBeXl5eQEBg////wMBAfn5+fkBAQP///8DAQH5+fn5AQED////////////////////////////////////////////f39jQUFBQWN/f////////////5+fgICAn5//////8PDw8/Pz84CAgP////Dw8PPz8/OAgID/n5+f///AgICenp6egIDA////wICAn5+fn4CAwP///8CAgJ+fn5+AgMD//8G+vr6+wf/Bvr6+vsH//////////////////////8DA/gAAgIAAAP7AwP/////dwd//48/j/93B3///////w9XF/8PVxf////////////vB2//Dx8P//////8Pd4f///////////9fD6//ny9P/w/vH//vB2///////w93h////////////////////////////////////////////////8PD///Dw/////////w==",
+      "issue": 89,
+      "published": "2026-12-07T13:19:39Z"
+    },
+    {
       "id": "aprsmap",
       "name": "APRS MAP",
       "version": "2.5.6",
@@ -821,5 +842,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-07T11:35:48Z"
+  "updated": "2026-12-07T13:19:39Z"
 }
