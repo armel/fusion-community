@@ -3,12 +3,14 @@
 
 In GitHub Actions (--event): reads the submission issue, takes the .app and
 the screen from the UV Studio payloads of its text or downloads its two
-attachments, checks the .app the way the radio's loader does and decodes the
-Live Viewer screenshot, then posts or updates one report comment, labels the
-issue and names it after the app.
+attachments, checks the .app the way the radio's loader does and against the
+community catalog (a new app, or an update by its author), decodes the Live
+Viewer screenshot, then posts or updates one report comment, labels the issue
+and names it after the app.
 
-Locally: check_submission.py --body issue.md [--app App.zip] [--screenshot shot.png]
-prints the report; --app and --screenshot replace the attachment downloads.
+Locally: check_submission.py --body issue.md [--app App.zip] [--screenshot shot.png] [--owner LOGIN]
+prints the report; --app and --screenshot replace the attachment downloads,
+--owner checks the app against apps.json as a submission of that account.
 """
 import argparse
 import base64
@@ -46,13 +48,42 @@ CATEGORIES = ("Radio", "Tools", "Games", "Demos")
 CHECKBOXES = 3
 
 APP_MAGIC = 0x31504146   # "FAP1"
-APP_HDR_VERSION = 1
 # app_header_t: magic hdr_version abi_major api_min code_size code_crc32
 # entry_off flags name[16] version[16] link_vma required_caps asset_size asset_crc
 HEADER = struct.Struct("<IHBBIIHH16s16sIIHH")
 
+# The format of an app (App/apps/app_overlay.h), the same on every radio.
+# Header version 1: the fixed app slots of the firmwares up to v7.0.0, which
+# UV Studio converts when it installs the app in the app pool. Header
+# version 2: the app pool, where an app takes 4 KiB pages: its header page,
+# its code, its assets past the header page and its record log.
+SECTOR = 0x1000
+OVERLAY_MAX = 0x1000          # the code copied into the overlay RAM
+HEADER_ASSET_MAX = 0xF00      # the assets kept in the header page
+MAP_MAX = 64                  # pages past the header page
+FLAG_COMMITTED = 0x0001
+FLAG_SCREEN_SAVER = 0x0002
+FLAG_EXIT_TO_MAIN = 0x0004
+FLAG_SAVE_SCREEN = 0x0008
+FLAG_LOG_MASK = 0x00F0        # record log sectors (header version 2)
+FLAG_SHORTCUT_MASK = 0x0F00
+FLAG_PAGED = 0x1000           # header version 2: a root and leaves
+FLAG_SILENT_SERVICE = 0x4000  # a resident one-shot job: official apps only
+SCREEN_SAVE_LEN = 1024
+FLAGS_ALLOWED = {
+    1: FLAG_COMMITTED | FLAG_SCREEN_SAVER | FLAG_EXIT_TO_MAIN | FLAG_SAVE_SCREEN | FLAG_SHORTCUT_MASK,
+    2: FLAG_COMMITTED | FLAG_SCREEN_SAVER | FLAG_EXIT_TO_MAIN | FLAG_SAVE_SCREEN | FLAG_SHORTCUT_MASK
+       | FLAG_LOG_MASK | FLAG_PAGED,
+}
+API_LEAVES = 5                # a paged app needs this API level
+# Paged code area: app_leaf_dir_t, then count x app_leaf_t, the root, the leaves.
+LEAF_DIR = struct.Struct("<IIHHHHB3x")
+LEAF = struct.Struct("<IHHI")
+LEAF_MAGIC = 0x32564C46       # "FLV2"
+LEAF_MAX = 64
+
 BINARY_MAX = 1 << 20     # downloaded zip
-APP_FILE_MAX = 16 << 10  # .app inside the zip
+APP_FILE_MAX = 32 << 10  # .app inside the zip: 8 pool pages at most
 SHOT_MAX = 5 << 20       # downloaded screenshot
 SHOT_PIXELS = 1 << 22    # decoded screenshot
 
@@ -117,8 +148,11 @@ def same_name(a, b):
 
 
 def catalog_id(name):
-    """UV Studio's id of an app: its name in lowercase alphanumerics."""
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    """UV Studio's id of an app: its name in lowercase alphanumerics. DSC RX
+    was first shipped as ATIS DSC RX: UV Studio gives both the id atisdscrx
+    (js/app-catalog.js appCatalogId), so that a renamed copy updates the other."""
+    app_id = re.sub(r"[^a-z0-9]", "", name.lower())
+    return "atisdscrx" if app_id == "dscrx" else app_id
 
 
 def parse_form(body):
@@ -233,39 +267,109 @@ def cap_names(caps, fw):
     return names + (["0x%X" % unknown] if unknown else [])
 
 
+def pool_pages(code_size, asset_size, flags):
+    """The 4 KiB pages an app takes in the app pool, its header page included
+    (app_overlay.c app_launch). A header version 1 app installed there is
+    converted without a record log, so the same count holds for it."""
+    sectors = lambda n: -(-max(0, n) // SECTOR)
+    return 1 + sectors(code_size) + sectors(asset_size - HEADER_ASSET_MAX) + ((flags & FLAG_LOG_MASK) >> 4)
+
+
+def leaf_problems(code, entry):
+    """What app_leaf_open and leaf_load would refuse in the code area of a
+    paged app, the CRCs of its root and leaves included."""
+    if len(code) < LEAF_DIR.size:
+        return ["the paged code area has no leaf directory"]
+    magic, root_crc, root_off, root_size, win_off, win_size, count = LEAF_DIR.unpack_from(code)
+    if magic != LEAF_MAGIC:
+        return ["the paged code area has no FLV2 leaf directory: build it with the current app SDK"]
+    if count > LEAF_MAX:
+        return ["%d leaves, %d at most" % (count, LEAF_MAX)]
+    table_end = LEAF_DIR.size + count * LEAF.size
+    if (root_off < table_end or root_size < 2 or root_off + root_size > len(code) or entry > root_size - 2
+            or win_off < root_size or win_off > OVERLAY_MAX or win_size > OVERLAY_MAX - win_off
+            or (win_off | win_size) & 3):
+        return ["the leaf directory does not fit the code area or the overlay"]
+    problems = []
+    if zlib.crc32(code[root_off:root_off + root_size]) != root_crc:
+        problems.append("the root CRC does not match")
+    for n in range(count):
+        off, size, _, crc = LEAF.unpack_from(code, LEAF_DIR.size + n * LEAF.size)
+        if not size:
+            problems.append("leaf %d is empty, which the firmware refuses to load" % n)
+        elif size > win_size or off + size > len(code):
+            problems.append("leaf %d does not fit its window or the code area" % n)
+        elif zlib.crc32(code[off:off + size]) != crc:
+            problems.append("the CRC of leaf %d does not match" % n)
+    return problems
+
+
 def check_app(data, fw, report):
     """The header facts, after the checks of the radio's loader
-    (app_read_validated_header) and of UV Studio's installer."""
+    (app_read_validated_header, app_leaf_open) and of UV Studio's installer,
+    and the limits of the community catalog."""
     if len(data) < HEADER.size:
         report.error("**App binary**: shorter than the 64-byte app header.")
         return None
     (magic, hdr_version, abi, api_min, code_size, code_crc, entry, flags, name, version,
      vma, caps, asset_size, asset_crc) = HEADER.unpack_from(data)
-    if magic != APP_MAGIC or hdr_version != APP_HDR_VERSION:
-        report.error("**App binary**: not an overlay app (no FAP1 version 1 header).")
+    if magic != APP_MAGIC:
+        report.error("**App binary**: not an overlay app (no FAP1 header).")
         return None
+    limits = fw["headers"].get(str(hdr_version))
+    if limits is None:
+        report.error("**App binary**: app header version %d; the catalog takes versions %s."
+                     % (hdr_version, " and ".join(sorted(fw["headers"]))))
+        return None
+    paged = hdr_version >= 2 and bool(flags & FLAG_PAGED)
+    pages = pool_pages(code_size, asset_size, flags)
     app = {"name": header_text(name), "version": header_text(version), "api": api_min,
-           "caps": caps, "code": code_size, "assets": asset_size}
+           "caps": caps, "code": code_size, "assets": asset_size, "hdr": hdr_version,
+           "flags": flags, "pages": pages}
     problems = []
     if not app["name"]:
         problems.append("the header has no printable ASCII name")
     if not app["version"]:
         problems.append("the header has no printable ASCII version")
+    elif version_parts(app["version"]) is None:
+        problems.append("version \"%s\" is not a version UV Studio can compare: numbers, then an optional "
+                        "suffix of letters and digits (1.2, 1.2.3, 1.2-rc1)" % esc(app["version"]))
     if abi != fw["abi_major"]:
         problems.append("built for ABI %d, the firmware runs ABI %d" % (abi, fw["abi_major"]))
-    if not 1 <= api_min <= fw["api_level"]:
-        problems.append("needs API level %d, the firmware provides level %d" % (api_min, fw["api_level"]))
+    if not 1 <= api_min <= limits["api_level"]:
+        problems.append("needs API level %d, a header version %d app gets level %d at most"
+                        % (api_min, hdr_version, limits["api_level"]))
+    elif paged and api_min < API_LEAVES:
+        problems.append("a paged app needs API level %d at least, it asks for %d" % (API_LEAVES, api_min))
     unknown = caps & ~sum(fw["caps"].values())
     if unknown:
         problems.append("requires capabilities the firmware does not provide (0x%X)" % unknown)
     if vma != fw["link_vma"]:
         problems.append("linked at 0x%08X instead of 0x%08X" % (vma, fw["link_vma"]))
-    if not 2 <= code_size <= fw["code_max"]:
-        problems.append("%d bytes of code, %d at most" % (code_size, fw["code_max"]))
+    if not flags & FLAG_COMMITTED:
+        problems.append("the header is not marked complete (flag 0x1): pack it with pack_app.py")
+    if flags & FLAG_SILENT_SERVICE:
+        problems.append("declares a resident silent service (flag 0x4000), which only official apps may")
+    stray = flags & ~FLAGS_ALLOWED[hdr_version] & ~FLAG_SILENT_SERVICE
+    if stray:
+        problems.append("flags 0x%04X are not those of a header version %d app" % (stray, hdr_version))
+    code_max = limits.get("code_max", MAP_MAX * SECTOR if paged else OVERLAY_MAX)
+    if not 2 <= code_size <= code_max:
+        problems.append("%d bytes of code, %d at most%s" % (code_size, code_max,
+                        " (a larger app is a paged app)" if hdr_version >= 2 and not paged else ""))
     elif entry & 1 or entry > code_size - 2:
         problems.append("entry point 0x%X outside the code" % entry)
-    if asset_size > fw["asset_max"]:
-        problems.append("%d bytes of assets, %d at most" % (asset_size, fw["asset_max"]))
+    if asset_size > limits.get("asset_max", 0xFFFF):
+        problems.append("%d bytes of assets, %d at most" % (asset_size, limits["asset_max"]))
+    if flags & FLAG_SAVE_SCREEN and not SCREEN_SAVE_LEN <= asset_size <= HEADER_ASSET_MAX:
+        problems.append("a saved screen needs %d to %d bytes of assets, it has %d"
+                        % (SCREEN_SAVE_LEN, HEADER_ASSET_MAX, asset_size))
+    pages_max = limits.get("pool_pages_max")
+    if pages_max and pages > pages_max:
+        problems.append("it takes %d KiB in the app pool (%d pages of 4 KiB with its header page%s), "
+                        "a community app %d KiB at most"
+                        % (pages * 4, pages, " and its record log" if flags & FLAG_LOG_MASK else "",
+                           pages_max * 4))
     if len(data) != HEADER.size + code_size + asset_size:
         problems.append("the file is %d bytes, the header announces 64 + %d + %d"
                         % (len(data), code_size, asset_size))
@@ -273,6 +377,8 @@ def check_app(data, fw, report):
         code = data[HEADER.size:HEADER.size + code_size]
         if zlib.crc32(code) != code_crc:
             problems.append("the code CRC does not match")
+        elif paged and not problems:
+            problems += leaf_problems(code, entry)
         if zlib.crc32(data[HEADER.size + code_size:]) & 0xFFFF != asset_crc:
             problems.append("the asset CRC does not match")
     for problem in problems:
@@ -280,6 +386,19 @@ def check_app(data, fw, report):
     if problems:
         return None
     report.ok("App binary: valid header, sizes and CRCs, like the radio's loader checks them")
+    if hdr_version == 1:
+        report.ok("Header version 1: installs on every firmware, fixed app slots or app pool (%d KiB there)"
+                  % (pages * 4))
+    else:
+        report.ok("Header version 2: for the firmwares with the app pool, where it takes %d KiB" % (pages * 4))
+    short = [radio for radio, level in fw.get("radios", {}).items() if level < api_min]
+    if short:
+        report.warn("Needs API level %d: not on %s yet, where the radio refuses to start it"
+                    % (api_min, ", ".join(short)))
+    shortcut = (flags & FLAG_SHORTCUT_MASK) >> 8
+    if shortcut:
+        report.warn("Claims the %s shortcut of the radio: installed before the official app, it takes its place"
+                    % fw.get("shortcuts", {}).get(str(shortcut), "#%d" % shortcut))
     app["id"] = catalog_id(app["name"])
     return app
 
@@ -349,10 +468,86 @@ def official_ids(fw, token=None):
     return ids
 
 
-def check(body, fw, official, files=None):
+def community_apps(root=os.path.dirname(HERE)):
+    """The apps published in the community catalog (apps.json)."""
+    path = os.path.join(root, "apps.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return json.load(f)["apps"]
+
+
+# The suffix is letters then digits (rc1, beta2): UV Studio orders suffixes
+# with localeCompare(numeric), whose place for punctuation (rc.1, rc-2) this
+# check does not reproduce.
+VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(?:[-_]?([a-z]+\d*))?", re.I)
+
+
+def version_parts(version):
+    """(numbers, pre-release suffix) of an app version, None when it is not one."""
+    match = VERSION.fullmatch(version.strip())
+    return (tuple(int(n) for n in match.group(1).split(".")), (match.group(2) or "").lower()) if match else None
+
+
+def natural(text):
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.findall(r"\d+|\D+", text)]
+
+
+def compare_versions(a, b):
+    """-1, 0 or 1, None when either is not a version: numbers, then an
+    optional pre-release suffix, a release coming after its pre-releases
+    (1.0-rc1 < 1.0 = 1.0.0 < 1.0.1). The rule of UV Studio
+    (js/flash.js appCompareVersions, js/app-catalog.js compareAppVersions),
+    which shows a published version as an update only when it is newer by it."""
+    pa, pb = version_parts(a), version_parts(b)
+    if pa is None or pb is None:
+        return None
+    width = max(len(pa[0]), len(pb[0]))
+    na, nb = pa[0] + (0,) * (width - len(pa[0])), pb[0] + (0,) * (width - len(pb[0]))
+    if na != nb:
+        return -1 if na < nb else 1
+    (sa, sb) = (pa[1], pb[1])
+    if sa == sb:
+        return 0
+    if not sa or not sb:
+        return 1 if not sa else -1
+    return -1 if natural(sa) < natural(sb) else (1 if natural(sa) > natural(sb) else 0)
+
+
+def catalog_update(app, owner, published):
+    """The community catalog entry the app would replace, None for a new app,
+    and what keeps it out as (form field, problem), else None. Only the author
+    of the first publication may update an app, with a newer version."""
+    old = next((entry for entry in published if entry["id"] == app["id"]), None)
+    if old and old["owner"].lower() != owner.lower():
+        return old, ("App name", "the catalog id `%s` belongs to the app of %s; rename this one."
+                     % (app["id"], esc(old["owner"])))
+    if old and (compare_versions(app["version"], old["version"]) or 0) <= 0:
+        return old, ("App binary", "version %s is not newer than the published %s."
+                     % (esc(app["version"]), esc(old["version"])))
+    return old, None
+
+
+# What UV Studio needs of a published version to install it.
+VARIANT_FIELDS = ("version", "file", "size", "codeSize", "assetSize", "sha256", "api", "caps", "flags",
+                  "issue", "published")
+
+
+def legacy_variant(old):
+    """The header version 1 version of a catalog entry, for the firmwares
+    without the app pool, once a header version 2 version replaces it: the
+    entry itself when it is one (an entry without "hdr" predates header
+    version 2), else the one it already keeps, None without any."""
+    if old.get("hdr", 1) == 1:
+        return dict({key: old[key] for key in VARIANT_FIELDS if key in old}, hdr=1)
+    return old.get("legacy")
+
+
+def check(body, fw, official, files=None, community=None):
     """The report of a submission. official: catalog ids of the official apps,
     None when unknown. files: local bytes replacing the 'binary' and
-    'screenshot' attachments."""
+    'screenshot' attachments. community: (GitHub login of the submitter,
+    community_apps()), None to leave the community catalog out."""
     files = files or {}
     report = Report()
     f = parse_form(body)
@@ -377,13 +572,25 @@ def check(body, fw, official, files=None):
                          "header's name: the radio and the catalog show it." % (esc(app["name"]), esc(f["name"])))
         if not app["id"]:
             report.error("**App name**: needs at least one letter or digit.")
-        elif official is None:
-            report.warn("Could not read the official app list: name clash not checked")
-        elif app["id"] in official:
+        elif app["id"] in (official or frozenset()) or app["id"] in fw.get("reserved_ids", ()):
             report.error("**App name**: an official app already uses the catalog id `%s`; rename the app."
                          % app["id"])
+        elif official is None:
+            report.warn("Could not read the official app list: name clash checked against the known names only")
         else:
             report.ok("No official app uses the catalog id `%s`" % app["id"])
+        if app["id"] and community is not None:
+            old, problem = catalog_update(app, *community)
+            if problem:
+                report.error("**%s**: %s" % problem)
+            elif old:
+                report.ok("Updates the published %s %s (#%d)"
+                          % (esc(old["name"]), esc(old["version"]), old["issue"]))
+                legacy = legacy_variant(old) if app["hdr"] >= 2 else None
+                if legacy:
+                    report.ok("Radios whose firmware has no app pool keep version %s" % esc(legacy["version"]))
+            else:
+                report.ok("No community app uses the catalog id `%s`" % app["id"])
 
     try:
         frame = None if "screenshot" in files else payload(f["screenshot"], "screen", 1024)
@@ -416,8 +623,11 @@ def render(report, fw):
                 "| Author | %s |" % esc(f["author"]),
                 "| Category | %s |" % esc(f["category"]),
                 "| Description | %s |" % esc(f["description"]),
-                "| Code | %d / %d bytes |" % (app["code"], fw["code_max"]),
-                "| Assets | %d / %d bytes |" % (app["assets"], fw["asset_max"]),
+                "| Header | version %d (%s) |" % (app["hdr"], fw["headers"][str(app["hdr"])]["firmware"]),
+                "| Code | %d bytes%s |" % (app["code"], ", paged" if app["hdr"] >= 2 and app["flags"] & FLAG_PAGED else ""),
+                "| Assets | %d bytes |" % app["assets"],
+                "| App pool | %d KiB%s |" % (app["pages"] * 4, ", %d KiB of record log" % ((app["flags"] & FLAG_LOG_MASK) >> 2)
+                                          if app["hdr"] >= 2 and app["flags"] & FLAG_LOG_MASK else ""),
                 "| Needs | API level %d, capabilities: %s |" % (app["api"], caps),
                 "| Tested on | %s |" % (esc(f["firmware"]) or "not given"),
                 "| Source | %s |" % source]
@@ -472,6 +682,7 @@ def main():
     ap.add_argument("--app", help="local .zip or .app instead of the binary attachment")
     ap.add_argument("--screenshot", help="local image instead of the screenshot attachment")
     ap.add_argument("--offline", action="store_true", help="skip the official app list")
+    ap.add_argument("--owner", help="with --body: GitHub login of the submitter, to check against apps.json")
     args = ap.parse_args()
     if bool(args.event) == bool(args.body):
         ap.error("give --event or --body")
@@ -479,10 +690,12 @@ def main():
     fw = load_firmware()
     token = os.environ.get("GITHUB_TOKEN")
     issue = None
+    owner = args.owner
     if args.event:
         with open(args.event) as f:
             issue = json.load(f)["issue"]
         body = issue.get("body") or ""
+        owner = issue["user"]["login"]
     else:
         with open(args.body) as f:
             body = f.read()
@@ -498,7 +711,7 @@ def main():
         except Exception as e:
             print("official app list: %s" % e, file=sys.stderr)
 
-    report = check(body, fw, official, files)
+    report = check(body, fw, official, files, (owner, community_apps()) if owner else None)
     text = render(report, fw)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

@@ -1,10 +1,7 @@
 {
-  "comment": "What the current F4HWN firmware (Fusion edition) accepts, from App/apps/app_api.h and app_overlay.h of the firmware repository. Update on an ABI, API level or capability change.",
+  "comment": "What the F4HWN firmwares (Fusion edition) accept, from App/apps/app_api.h and app_overlay.h of the firmware repositories, per app header version. Update on an ABI, API level, capability or header change, together with FIRMWARE in UV Studio's js/app-submit.js.",
   "abi_major": 1,
-  "api_level": 4,
   "link_vma": "0x20000280",
-  "code_max": 4096,
-  "asset_max": 3840,
   "caps": {
     "FM": 1,
     "SYSINFO": 8,
@@ -12,6 +9,41 @@
     "CFG_PROXY": 32,
     "SERIAL": 64
   },
+  "headers": {
+    "1": {
+      "firmware": "every firmware: fixed app slots (F4HWN v6.0.0 to v7.0.0), converted by UV Studio for the app pool",
+      "api_level": 4,
+      "code_max": 4096,
+      "asset_max": 3840
+    },
+    "2": {
+      "firmware": "the app pool only (F4HWN after v7.0.0)",
+      "api_level": 6,
+      "pool_pages_max": 8
+    }
+  },
+  "radios": {
+    "UV-K1 / UV-K5 V3": 6,
+    "UV-K10 Pro": 6
+  },
+  "shortcuts": {
+    "1": "FM",
+    "2": "Fox Hunt",
+    "3": "Tone Call",
+    "4": "Beacon",
+    "5": "Spectrum",
+    "6": "APRS",
+    "7": "GPS Info",
+    "8": "Beam"
+  },
+  "reserved_ids": ["acarsrx", "afscope", "afspectro", "aisrx", "aprs", "aprsdigi", "aprsedit", "aprsrx",
+                   "aprstx", "atisdscrx", "atisrx", "badapple", "beacon", "beam", "breakout", "broadcastfm",
+                   "channelbook", "cwdecode", "cwkeyer", "cwmem", "cwmemedit", "cwqsoauto", "cwtrainer",
+                   "cwusb", "cube3d", "debug", "epirb406", "flashmap", "foxhunt", "geonav", "gpsinfo",
+                   "gpsmap", "hellmaze", "kisstnc", "minesweeper", "plasma", "pocsagrx", "qrmap", "rapidroll",
+                   "resistor", "scan406", "sigfinder", "snake", "sokoban", "sonde", "sondem10", "sondem20",
+                   "sondemrz", "sonders41", "spaceimpact", "spectrum", "spectrum3d", "sstv", "systeminfo",
+                   "tetris", "tonecall"],
   "official_repo": "armel/uv-k1-k5v3-firmware-custom",
   "official_apps": "archive/apps"
 }

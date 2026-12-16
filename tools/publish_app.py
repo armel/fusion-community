@@ -3,14 +3,16 @@
 or take a published app out of it.
 
 GitHub Actions, on the `approved` label of a submission issue:
-  publish_app.py prepare --event EVENT --message FILE
+  publish_app.py prepare --event EVENT --message FILE --entry JSON
       checks the submission again, stores the .app under
       apps/<id>/<version>/ and its entry in apps.json, and writes the commit
-      message to FILE. A refused submission gets a comment and loses the
-      label instead, and FILE is not written.
-  publish_app.py announce --event EVENT
+      message to FILE and, for an update, the replaced entry to JSON. A
+      refused submission gets a comment and loses the label instead, and
+      neither file is written.
+  publish_app.py announce --event EVENT --entry JSON
       once the commit is pushed: comments, labels the issue published and
-      closes it.
+      closes it. After an update, the issue of the replaced version loses
+      its published label and links to this one.
 
 On the `removed` label of the issue of a published app:
   publish_app.py remove --event EVENT --message FILE --entry JSON
@@ -62,28 +64,23 @@ def save_manifest(manifest, root=ROOT):
         f.write("\n")
 
 
-def version_key(version):
-    return tuple(int(n) for n in re.findall(r"\d+", version))
-
-
 def publish(report, issue, now, root=ROOT):
     """Store the app of a checked submission and its catalog entry; the
-    commit message. Only the author of the first publication may update an
-    app, with a newer version."""
+    commit message and the entry it replaces, None for a new app. Only the
+    author of the first publication may update an app, with a newer version.
+    Earlier versions keep their file: for a few minutes, GitHub's cached
+    apps.json still links to the previous one, and the last header version 1
+    version stays in the entry ("legacy") for the firmwares without the app
+    pool once a header version 2 version replaces it."""
     if report.errors:
         raise PublishError("the submission check finds %d problem%s: fix %s first."
                            % (report.errors, "s" if report.errors > 1 else "", "them" if report.errors > 1 else "it"))
     app, f = report.app, report.fields
     owner = issue["user"]["login"]
     manifest = load_manifest(root)
-    old = next((entry for entry in manifest["apps"] if entry["id"] == app["id"]), None)
-    if old:
-        if old["owner"].lower() != owner.lower():
-            raise PublishError("the catalog id `%s` belongs to the app of %s; rename this one."
-                               % (app["id"], cs.esc(old["owner"])))
-        if version_key(app["version"]) <= version_key(old["version"]):
-            raise PublishError("version %s is not newer than the published %s."
-                               % (cs.esc(app["version"]), cs.esc(old["version"])))
+    old, problem = cs.catalog_update(app, owner, manifest["apps"])
+    if problem:
+        raise PublishError(problem[1])
 
     relative = "apps/%s/%s/%s.app" % (app["id"], re.sub(r"[^\w.-]", "_", app["version"]),
                                       re.sub(r"[^A-Za-z0-9]", "", app["name"]))
@@ -91,14 +88,6 @@ def publish(report, issue, now, root=ROOT):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as out:
         out.write(report.binary)
-    if old and old["file"] != relative:
-        stale = os.path.join(root, old["file"])
-        if os.path.exists(stale):
-            os.remove(stale)
-            try:
-                os.removedirs(os.path.dirname(stale))
-            except OSError:
-                pass   # the app folder still holds the new version
 
     entry = {
         "id": app["id"],
@@ -111,6 +100,8 @@ def publish(report, issue, now, root=ROOT):
         "sha256": hashlib.sha256(report.binary).hexdigest(),
         "api": app["api"],
         "caps": app["caps"],
+        "hdr": app["hdr"],
+        "flags": app["flags"],
         "category": f["category"].lower(),
         "author": " ".join(f["author"].split()),
         "owner": owner,
@@ -122,10 +113,15 @@ def publish(report, issue, now, root=ROOT):
         "issue": issue["number"],
         "published": now,
     }
+    # A header version 2 app runs only on the firmwares with the app pool: the
+    # header version 1 version it replaces stays for the others, its file kept.
+    legacy = cs.legacy_variant(old) if old and app["hdr"] >= 2 else None
+    if legacy:
+        entry["legacy"] = legacy
     manifest["apps"] = [e for e in manifest["apps"] if e["id"] != app["id"]] + [entry]
     manifest["updated"] = now
     save_manifest(manifest, root)
-    return "%s %s %s (#%d)" % ("Update" if old else "Publish", app["name"], app["version"], issue["number"])
+    return "%s %s %s (#%d)" % ("Update" if old else "Publish", app["name"], app["version"], issue["number"]), old
 
 
 def remove(issue, now, root=ROOT):
@@ -177,7 +173,7 @@ def can_publish(gh, login):
         return False
 
 
-def prepare(event, message_path):
+def prepare(event, message_path, entry_path):
     issue, sender = event["issue"], event["sender"]["login"]
     token = os.environ.get("GITHUB_TOKEN")
     gh = github()
@@ -191,7 +187,7 @@ def prepare(event, message_path):
         except Exception:
             official = None
         report = cs.check(issue.get("body") or "", fw, official)
-        message = publish(report, issue, utc_now())
+        message, old = publish(report, issue, utc_now())
     except PublishError as e:
         comment(gh, number, "❌ Not published: %s" % e)
         drop_label(gh, number, APPROVED)
@@ -199,16 +195,32 @@ def prepare(event, message_path):
         return
     with open(message_path, "w") as f:
         f.write(message + "\n")
+    # An earlier version re-approved on its own issue has no other issue to free.
+    if old and old["issue"] != number:
+        with open(entry_path, "w") as f:
+            json.dump(old, f)
     print(message)
 
 
-def announce(event):
+def announce(event, entry_path):
     issue = event["issue"]
     number = issue["number"]
     gh = github()
     entry = next(e for e in load_manifest()["apps"] if e["issue"] == number)
-    comment(gh, number, "✅ Published: **%s %s** is in the Community tab of UV Studio. Thanks for sharing it!"
-            % (cs.esc(entry["name"]), cs.esc(entry["version"])))
+    old = None
+    if os.path.exists(entry_path):
+        with open(entry_path) as f:
+            old = json.load(f)
+    if old:
+        text = "replaces version %s (#%d) in the Community tab of UV Studio. Thanks for the update!" % (
+            cs.esc(old["version"]), old["issue"])
+    else:
+        text = "is in the Community tab of UV Studio. Thanks for sharing it!"
+    if entry.get("legacy"):
+        text += " Radios whose firmware has no app pool keep version %s." % cs.esc(entry["legacy"]["version"])
+    elif entry.get("hdr", 1) >= 2:
+        text += " UV Studio lists it for the radios whose firmware has the app pool."
+    comment(gh, number, "✅ Published: **%s %s** %s" % (cs.esc(entry["name"]), cs.esc(entry["version"]), text))
     name, color, description = PUBLISHED
     try:
         gh.call("POST", "labels", {"name": name, "color": color, "description": description})
@@ -217,6 +229,14 @@ def announce(event):
             raise
     gh.call("POST", "issues/%d/labels" % number, {"labels": [name]})
     gh.call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
+    if old:
+        try:
+            comment(gh, old["issue"], "🔄 Replaced: **%s %s** (#%d) now stands in the Community tab of UV Studio."
+                    % (cs.esc(entry["name"]), cs.esc(entry["version"]), number))
+            drop_label(gh, old["issue"], name)
+        except urllib.error.HTTPError as e:
+            # The publication is done; an issue deleted since only misses the note.
+            print("issue #%d of the replaced version: %s" % (old["issue"], e))
 
 
 def withdraw(event, message_path, entry_path):
@@ -257,18 +277,17 @@ def main():
     ap.add_argument("step", choices=("prepare", "announce", "remove", "announce-removal"))
     ap.add_argument("--event", required=True, help="GitHub event JSON of the labeled issue")
     ap.add_argument("--message", help="prepare, remove: where to write the commit message")
-    ap.add_argument("--entry", help="remove, announce-removal: the removed catalog entry (JSON)")
+    ap.add_argument("--entry", required=True,
+                    help="the replaced (prepare, announce) or removed (remove, announce-removal) catalog entry (JSON)")
     args = ap.parse_args()
     with open(args.event) as f:
         event = json.load(f)
     if args.step in ("prepare", "remove") and not args.message:
         ap.error("%s needs --message" % args.step)
-    if args.step in ("remove", "announce-removal") and not args.entry:
-        ap.error("%s needs --entry" % args.step)
     if args.step == "prepare":
-        prepare(event, args.message)
+        prepare(event, args.message, args.entry)
     elif args.step == "announce":
-        announce(event)
+        announce(event, args.entry)
     elif args.step == "remove":
         withdraw(event, args.message, args.entry)
     else:

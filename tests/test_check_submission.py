@@ -21,12 +21,26 @@ SHOT_URL = "https://github.com/user-attachments/assets/0f0e-1d2c"
 
 
 def make_app(name="Sky Watch", version="1.0", code=b"\x00\xbf" * 600, assets=b"asset" * 20,
-             abi=1, api=3, caps=0, entry=0, vma=0x20000280, code_crc=None):
-    header = cs.HEADER.pack(cs.APP_MAGIC, 1, abi, api, len(code),
-                            zlib.crc32(code) if code_crc is None else code_crc, entry, 1,
+             abi=1, api=3, caps=0, entry=0, vma=0x20000280, code_crc=None, hdr=1, flags=1):
+    header = cs.HEADER.pack(cs.APP_MAGIC, hdr, abi, api, len(code),
+                            zlib.crc32(code) if code_crc is None else code_crc, entry, flags,
                             name.encode(), version.encode(), vma, caps, len(assets),
                             zlib.crc32(assets) & 0xFFFF)
     return header + code + assets
+
+
+def paged_code(root=b"\x00\xbf" * 400, leaves=(b"\x01" * 3000, b"\x02" * 2500), win_off=0x400,
+               win_size=0xC00, root_crc=None):
+    """The code area of a paged app, as pack_app.py lays it out."""
+    table = cs.LEAF_DIR.size + len(leaves) * cs.LEAF.size
+    offsets, off = [], table + len(root)
+    for leaf in leaves:
+        offsets.append(off)
+        off += len(leaf)
+    head = cs.LEAF_DIR.pack(cs.LEAF_MAGIC, zlib.crc32(root) if root_crc is None else root_crc,
+                            table, len(root), win_off, win_size, len(leaves))
+    entries = b"".join(cs.LEAF.pack(o, len(leaf), 0, zlib.crc32(leaf)) for o, leaf in zip(offsets, leaves))
+    return head + entries + root + b"".join(leaves)
 
 
 def zipped(files):
@@ -97,11 +111,11 @@ class Downloads:
         cs.download = self.saved
 
 
-def run(body=None, app=None, shot=None, official=frozenset({"tetris", "foxhunt"})):
+def run(body=None, app=None, shot=None, official=frozenset({"tetris", "foxhunt"}), community=None):
     files = {APP_URL: zipped({"SkyWatch.app": make_app()}) if app is None else app,
              SHOT_URL: viewer_png(sample_frame()) if shot is None else shot}
     with Downloads(files):
-        return cs.check(form_body() if body is None else body, FW, official)
+        return cs.check(form_body() if body is None else body, FW, official, community=community)
 
 
 def errors(report):
@@ -144,7 +158,7 @@ class PayloadTest(unittest.TestCase):
 
     def test_payload_size_limit(self):
         with self.assertRaisesRegex(cs.CheckError, "too large"):
-            cs.payload(uvstudio_payload("app", b"\0" * 20000), "app", cs.APP_FILE_MAX)
+            cs.payload(uvstudio_payload("app", b"\0" * 40000), "app", cs.APP_FILE_MAX)
 
     def test_one_payload_per_field(self):
         twice = uvstudio_payload("app", make_app()) * 2
@@ -172,6 +186,40 @@ class SubmissionTest(unittest.TestCase):
         app = zipped({"Tetris.app": make_app(name="Tetris")})
         report = run(body=form_body(**{"App name": "Tetris"}), app=app)
         self.assertTrue(any("official app already uses the catalog id `tetris`" in e for e in errors(report)))
+        # an official app not released yet, or the list unreadable: the known names still count
+        app = zipped({"APRS.app": make_app(name="APRS")})
+        for official in (frozenset(), None):
+            report = run(body=form_body(**{"App name": "APRS"}), app=app, official=official)
+            self.assertTrue(any("catalog id `aprs`" in e for e in errors(report)))
+        # DSC RX is the official ATIS DSC RX to UV Studio
+        app = zipped({"DSCRX.app": make_app(name="DSC RX")})
+        report = run(body=form_body(**{"App name": "DSC RX"}), app=app, official=None)
+        self.assertTrue(any("catalog id `atisdscrx`" in e for e in errors(report)))
+
+    def test_community_catalog(self):
+        published = [{"id": "skywatch", "name": "Sky Watch", "version": "0.9", "owner": "F4XYZ", "issue": 3}]
+        def oks(report):
+            return [text for mark, text in report.lines if mark == "ok"]
+        self.assertIn("Updates the published Sky Watch 0.9 (#3)", oks(run(community=("f4xyz", published))))
+        self.assertIn("No community app uses the catalog id `skywatch`", oks(run(community=("f4xyz", []))))
+        self.assertEqual(errors(run(community=("someone", published))),
+                         ["**App name**: the catalog id `skywatch` belongs to the app of F4XYZ; rename this one."])
+        published[0]["version"] = "1.0"
+        self.assertEqual(errors(run(community=("f4xyz", published))),
+                         ["**App binary**: version 1.0 is not newer than the published 1.0."])
+        # UV Studio's order: 1.0.0 is 1.0, a pre-release comes before its release
+        for version in ("1.0.0", "1.0-rc1"):
+            app = zipped({"SkyWatch.app": make_app(version=version)})
+            self.assertEqual(errors(run(app=app, community=("f4xyz", published))),
+                             ["**App binary**: version %s is not newer than the published 1.0." % version])
+        # a header version 2 update: the firmwares without the app pool keep the version 1 one
+        published[0]["version"] = "0.9"
+        update = zipped({"SkyWatch.app": make_app(hdr=2, api=5)})
+        self.assertIn("Radios whose firmware has no app pool keep version 0.9",
+                      oks(run(app=update, community=("f4xyz", published))))
+        published[0]["version"] = "1.0"
+        # without the submitter (a local check), the community catalog is left out
+        self.assertFalse(any("community" in text or "published" in text for _, text in run().lines))
 
     def test_unknown_official_list_is_a_warning(self):
         report = run(official=None)
@@ -245,7 +293,7 @@ class BinaryTest(unittest.TestCase):
     def test_loader_checks(self):
         cases = {
             "ABI 2": make_app(abi=2),
-            "needs API level 5": make_app(api=5),
+            "needs API level 5, a header version 1 app gets level 4 at most": make_app(api=5),
             "needs API level 0": make_app(api=0),
             "(0x4)": make_app(caps=0x4),
             "linked at 0x20000000": make_app(vma=0x20000000),
@@ -254,6 +302,8 @@ class BinaryTest(unittest.TestCase):
             "3841 bytes of assets": make_app(assets=b"\0" * 3841),
             "code CRC": make_app(code_crc=1),
             "no printable ASCII name": make_app(name=""),
+            'version "beta" is not a version UV Studio can compare': make_app(version="beta"),
+            'version "1.0-rc.1" is not a version UV Studio can compare': make_app(version="1.0-rc.1"),
         }
         for expected, data in cases.items():
             with self.subTest(expected):
@@ -268,6 +318,67 @@ class BinaryTest(unittest.TestCase):
         self.assertIn("shorter than the 64-byte", problems)
         app, problems = self.problems(b"\0" * 64)
         self.assertIn("not an overlay app", problems)
+        app, problems = self.problems(make_app(hdr=3))
+        self.assertIn("app header version 3; the catalog takes versions 1 and 2", problems)
+
+    def warnings(self, data):
+        report = cs.Report()
+        cs.check_app(data, FW, report)
+        return [text for mark, text in report.lines if mark == "warning"]
+
+    def test_header_version_2(self):
+        # a plain app, then a paged one with a record log, both within 8 pages
+        app, problems = self.problems(make_app(hdr=2, api=6, assets=b"a" * 5000))
+        self.assertEqual(problems, "")
+        self.assertEqual((app["hdr"], app["pages"]), (2, 3))
+        code = paged_code()
+        app, problems = self.problems(make_app(hdr=2, api=5, code=code, flags=0x1021))
+        self.assertEqual(problems, "")
+        self.assertEqual(app["pages"], 1 + 2 + 2)
+        # a header version 1 app counts as it is converted for the pool
+        app, _ = self.problems(make_app())
+        self.assertEqual((app["hdr"], app["pages"]), (1, 2))
+
+    def test_header_version_2_checks(self):
+        cases = {
+            "takes 36 KiB in the app pool (9 pages of 4 KiB with its header page and its record log)":
+                make_app(hdr=2, api=5, code=paged_code(), flags=0x1061),
+            "takes 36 KiB in the app pool (9 pages of 4 KiB with its header page)":
+                make_app(hdr=2, api=5, code=paged_code(leaves=(b"\x01" * 3000,) * 10), flags=0x1001),
+            "4098 bytes of code, 4096 at most (a larger app is a paged app)":
+                make_app(hdr=2, code=b"\0" * 4098),
+            "a paged app needs API level 5": make_app(hdr=2, api=4, code=paged_code(), flags=0x1001),
+            "needs API level 7": make_app(hdr=2, api=7),
+            "no FLV2 leaf directory": make_app(hdr=2, api=5, code=b"\0" * 5000, flags=0x1001),
+            "the root CRC does not match": make_app(hdr=2, api=5, code=paged_code(root_crc=1), flags=0x1001),
+            "leaf 1 does not fit": make_app(hdr=2, api=5, code=paged_code(win_size=0x400), flags=0x1001),
+            "leaf 1 is empty": make_app(hdr=2, api=5, code=paged_code(leaves=(b"\x01" * 3000, b"")),
+                                            flags=0x1001),
+            "does not fit the code area or the overlay":
+                make_app(hdr=2, api=5, code=paged_code(win_off=0x100), flags=0x1001),
+            "silent service": make_app(hdr=2, flags=0x4001),
+            "flags 0x1000 are not those of a header version 1 app": make_app(flags=0x1001),
+            "flags 0x0020 are not those of a header version 1 app": make_app(flags=0x21),
+            "not marked complete": make_app(flags=0),
+            "a saved screen needs 1024 to 3840 bytes of assets": make_app(flags=0x9),
+        }
+        for expected, data in cases.items():
+            with self.subTest(expected):
+                app, problems = self.problems(data)
+                self.assertIsNone(app)
+                self.assertIn(expected, problems)
+
+    def test_warnings(self):
+        # Both radios are at API level 6: an app of that level runs on both.
+        self.assertEqual(self.warnings(make_app(hdr=2, api=6)), [])
+        behind = dict(FW, radios={**FW["radios"], "UV-K1 / UV-K5 V3": 5})
+        report = cs.Report()
+        cs.check_app(make_app(hdr=2, api=6), behind, report)
+        self.assertEqual([text for mark, text in report.lines if mark == "warning"],
+                         ["Needs API level 6: not on UV-K1 / UV-K5 V3 yet, where the radio refuses to start it"])
+        self.assertEqual(self.warnings(make_app(flags=0x601)),
+                         ["Claims the APRS shortcut of the radio: installed before the official app, it takes its place"])
+        self.assertEqual(self.warnings(make_app(hdr=2, api=5)), [])
 
     def test_zip_holds_one_app(self):
         data = make_app()
@@ -280,8 +391,8 @@ class BinaryTest(unittest.TestCase):
             cs.extract_app(zipped({"a.bin": data}))
         with self.assertRaisesRegex(cs.CheckError, "not a readable .zip"):
             cs.extract_app(b"PK\x03\x04 broken")
-        with self.assertRaisesRegex(cs.CheckError, "over 16 KiB"):
-            cs.extract_app(zipped({"big.app": b"\0" * (17 << 10)}))
+        with self.assertRaisesRegex(cs.CheckError, "over 32 KiB"):
+            cs.extract_app(zipped({"big.app": b"\0" * (33 << 10)}))
 
 
 class FormTest(unittest.TestCase):

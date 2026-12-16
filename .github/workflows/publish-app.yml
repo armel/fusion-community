@@ -2,9 +2,10 @@ name: Publish or remove app
 
 # A maintainer's label on an issue changes the community catalog. "approved"
 # on a submission publishes the app: the submission is checked again, then the
-# .app and its apps.json entry are committed and the issue is closed. "removed"
-# on the issue of a published app deletes its entry and its folder, and the
-# issue says so. The issue only brings data (form fields, the app and its
+# .app and its apps.json entry are committed and the issue is closed; an update
+# also takes the published label off the issue of the version it replaces.
+# "removed" on the issue of a published app deletes its entry and its folder,
+# and the issue says so. The issue only brings data (form fields, the app and its
 # screen), never code that runs here.
 on:
   issues:
@@ -36,7 +37,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --disable-pip-version-check --quiet -r tools/requirements.txt
       # The issue is read from the event file, never interpolated into the shell.
-      - run: python tools/publish_app.py prepare --event "$GITHUB_EVENT_PATH" --message "$RUNNER_TEMP/message.txt"
+      - run: python tools/publish_app.py prepare --event "$GITHUB_EVENT_PATH" --message "$RUNNER_TEMP/message.txt" --entry "$RUNNER_TEMP/replaced.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - id: push
@@ -51,7 +52,7 @@ jobs:
           git push --quiet origin HEAD:main
           echo "published=true" >> "$GITHUB_OUTPUT"
       - if: steps.push.outputs.published == 'true'
-        run: python tools/publish_app.py announce --event "$GITHUB_EVENT_PATH"
+        run: python tools/publish_app.py announce --event "$GITHUB_EVENT_PATH" --entry "$RUNNER_TEMP/replaced.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
