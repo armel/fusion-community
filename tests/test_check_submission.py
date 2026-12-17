@@ -182,6 +182,11 @@ class SubmissionTest(unittest.TestCase):
         report = run(body=form_body(**{"App name": "Sky Watcher"}))
         self.assertTrue(any("header names it" in e for e in errors(report)))
 
+    def test_paste_hint_above_the_form(self):
+        # UV Studio opens a long submission with a line asking to paste it below
+        body = "Paste here the submission UV Studio copied (Cmd+V or Ctrl+V), then click Create.\n\n" + form_body()
+        self.assertEqual(cs.parse_form(body), cs.parse_form(form_body()))
+
     def test_official_name_clash(self):
         app = zipped({"Tetris.app": make_app(name="Tetris")})
         report = run(body=form_body(**{"App name": "Tetris"}), app=app)
