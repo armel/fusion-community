@@ -407,6 +407,29 @@
       "published": "2026-11-08T17:08:12Z"
     },
     {
+      "id": "digistv",
+      "name": "DigiSTV",
+      "version": "0.2",
+      "file": "apps/digistv/0.2/DigiSTV.app",
+      "size": 4351,
+      "codeSize": 4048,
+      "assetSize": 239,
+      "sha256": "5f5d7073a2af6713543af1e3e9e0b1471cc969658eec3698a16fb888eff1cec1",
+      "api": 3,
+      "caps": 8,
+      "hdr": 1,
+      "flags": 1,
+      "category": "radio",
+      "author": "zenithlab",
+      "owner": "STU8897",
+      "description": "An application specifically for F4HWN, serving as a digital evolution for transmitting digital images—following in the footsteps of SSTV, wh",
+      "source": "https://github.com/STU8897/DigiSTV",
+      "firmware": "F4HWN v6.3.0",
+      "screen": "wYC+opyAor6igJyquoCivqKApKqSgIK+goCOsI6Awf//////////////////////////////////////////////////////////////////////yba2trbJ////n5////+drq62trn//v6O9vr8/8HdvqKivqKivqKivqKivoDBgL6arIC+nL6AvqKcgMH/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wYCEvoCAvKq6gLaItoCEvoCAvKq6gMH//wD+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v4AAP//////////////////////////////////////////gL+/v7+/////hf/////3q6ur3///wLu7u7///8erq6u3//+D+/v7h/////+F/////4P7+/uH//+nq6urw////////////////////////////////////////////wAAf39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/f39/AAD/////fz8fj8fj8QEBAf////Px8Xl5eXkBAYP////z8fF5eXl5AQGD////////4+Hh+fn5eQEBg////wEBATk5OTk5OXn///8DAQH5+fn5AQED//////////////////////////////////////////////////////////8AAP/////w8PDz8/PzgICA////z4+Pnp6enoCAwf///8+Pj56enp6AgMH/n5+f//+fj4eDkZicnp+f////z4+Pn5+fn4CAwP///8CAgJ+fn5+AgMD//8G+vr6+wf/Bvr6+vsH//////////////////////////////////////wD+/vaC/v6C5oL+xrrG/oK6xv6Cqqr+/v7+/pqqtv6C5oL+xrq6/sK+gv7+/v7+uqrW/oLmgv7Gusb+gsaC/v7+/v7i7oL+4p7i/rqCuv6Cqqr+gs6C/v7+/v6iqtr+gsqm/raq2v76gvr+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/g==",
+      "issue": 125,
+      "published": "2026-12-21T12:10:41Z"
+    },
+    {
       "id": "doodlejump",
       "name": "Doodle Jump",
       "version": "1.0",
@@ -1406,5 +1429,5 @@
       "published": "2026-10-30T15:35:41Z"
     }
   ],
-  "updated": "2026-12-19T00:44:50Z"
+  "updated": "2026-12-21T12:10:41Z"
 }
