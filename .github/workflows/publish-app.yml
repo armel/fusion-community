@@ -40,8 +40,6 @@ jobs:
       - run: python tools/publish_app.py prepare --event "$GITHUB_EVENT_PATH" --message "$RUNNER_TEMP/message.txt" --entry "$RUNNER_TEMP/replaced.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INTAKE_RELEASE_REPO: ${{ vars.INTAKE_RELEASE_REPO }}
-          INTAKE_RELEASE_TAG: ${{ vars.INTAKE_RELEASE_TAG }}
       - id: push
         name: Commit and push
         run: |

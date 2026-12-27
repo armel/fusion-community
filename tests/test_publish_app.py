@@ -183,14 +183,10 @@ class AnnounceTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         self.calls = []
         calls = self.calls
-        self.reviews = {}
-        reviews = self.reviews
 
         class FakeGitHub:
             def call(self, method, path, data=None):
                 calls.append((method, path, (data or {}).get("body", "")))
-                if path.endswith("/comments?per_page=100"):
-                    return reviews.get(int(path.split("/")[1]), [])
                 return {"permission": "write"} if method == "GET" else {}
 
         publish, load = pa.publish, pa.load_manifest
@@ -201,16 +197,11 @@ class AnnounceTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def review(self, number, body, login=cs.BOT):
-        report = cs.check(body, FW, frozenset())
-        self.reviews[number] = [{"user": {"login": login}, "body": cs.render(report, FW, body)}]
-
     def run_workflow(self, version, number, hdr=1):
         """The GitHub calls of the publish job for a submission of Sky Watch."""
         temp = tempfile.mkdtemp(dir=self.root)   # $RUNNER_TEMP, new for each job
         event = {"issue": {"number": number, "user": {"login": "f4xyz"}, "body": submission_body(version, hdr=hdr)},
                  "sender": {"login": "armel"}}
-        self.review(number, event["issue"]["body"])
         del self.calls[:]
         pa.prepare(event, os.path.join(temp, "message.txt"), os.path.join(temp, "replaced.json"))
         pa.announce(event, os.path.join(temp, "replaced.json"))
@@ -233,19 +224,6 @@ class AnnounceTest(unittest.TestCase):
         self.run_workflow("1.0", 3)
         calls = self.run_workflow("1.1", 7, hdr=2)
         self.assertIn("Radios whose firmware has no app pool keep version 1.0.", calls[0][2])
-
-    def test_approval_requires_the_bot_report_for_this_revision(self):
-        body = submission_body("1.0")
-        for reviewed_body, login in ((submission_body("0.9"), cs.BOT), (body, "f4xyz")):
-            with self.subTest(login=login):
-                self.review(3, reviewed_body, login)
-                event = {"issue": {"number": 3, "user": {"login": "f4xyz"}, "body": body},
-                         "sender": {"login": "armel"}}
-                message_path = os.path.join(self.root, "message.txt")
-                pa.prepare(event, message_path, os.path.join(self.root, "replaced.json"))
-                self.assertFalse(os.path.exists(message_path))
-                self.assertFalse(pa.load_manifest()["apps"])
-                self.assertIn(("DELETE", "issues/3/labels/approved", ""), self.calls)
 
 
 class WorkflowTest(unittest.TestCase):

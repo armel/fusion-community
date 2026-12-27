@@ -186,14 +186,7 @@ def prepare(event, message_path, entry_path):
             official = cs.official_ids(fw, token)
         except Exception:
             official = None
-        body = issue.get("body") or ""
-        report = cs.check(body, fw, official, owner=issue["user"]["login"])
-        if not report.errors:
-            review = cs.review_comment(gh, number)
-            if not review or cs.review_marker(body, report) not in review["body"].splitlines():
-                raise PublishError("the bot's report is missing or describes another revision. "
-                                   "If needed, edit the issue to run the check again. "
-                                   "Review the updated report before reapplying the approved label.")
+        report = cs.check(issue.get("body") or "", fw, official)
         message, old = publish(report, issue, utc_now())
     except PublishError as e:
         comment(gh, number, "❌ Not published: %s" % e)

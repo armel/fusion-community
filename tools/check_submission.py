@@ -14,7 +14,6 @@ prints the report; --app and --screenshot replace the attachment downloads,
 """
 import argparse
 import base64
-import hashlib
 import io
 import json
 import os
@@ -84,7 +83,7 @@ LEAF_MAGIC = 0x32564C46       # "FLV2"
 LEAF_MAX = 64
 
 BINARY_MAX = 1 << 20     # downloaded zip
-APP_FILE_MAX = HEADER.size + HEADER_ASSET_MAX + MAP_MAX * SECTOR
+APP_FILE_MAX = 32 << 10  # .app inside the zip: 8 pool pages at most
 SHOT_MAX = 5 << 20       # downloaded screenshot
 SHOT_PIXELS = 1 << 22    # decoded screenshot
 
@@ -209,25 +208,14 @@ def download(url, limit):
     return data
 
 
-def attachment(text, limit, *, owner=None):
-    """The one file in a form field. App ZIPs can also come from the intake release."""
-    urls = {m.group(0) for m in ATTACHMENT.finditer(text)}
-    repo = os.environ.get("INTAKE_RELEASE_REPO", "")
-    tag = os.environ.get("INTAKE_RELEASE_TAG", "")
-    if owner and re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and re.fullmatch(r"[\w.-]+", tag):
-        prefix = "https://github.com/%s/releases/download/%s/" % (repo, tag)
-        intake = re.compile(re.escape(prefix)
-                            + r"uvstudio-([a-z0-9]+(?:-[a-z0-9]+)*)--[A-Za-z0-9_-]{24}"
-                            + r"--[A-Za-z0-9][A-Za-z0-9._-]{0,62}\.zip(?=$|[\s)\]<>])")
-        for match in intake.finditer(text):
-            if match[1] != owner.lower():
-                raise CheckError("submit the issue from the GitHub account used to upload the ZIP.")
-            urls.add(match[0])
+def attachment(text, limit):
+    """The one file uploaded in a form field."""
+    urls = list(dict.fromkeys(m.group(0) for m in ATTACHMENT.finditer(text)))
     if not urls:
         raise CheckError("drop the file in this field of the form.")
     if len(urls) > 1:
         raise CheckError("one file only (found %d)." % len(urls))
-    return download(next(iter(urls)), limit)
+    return download(urls[0], limit)
 
 
 def payload(text, kind, limit):
@@ -262,7 +250,7 @@ def extract_app(data):
         if apps[0].flag_bits & 1:
             raise CheckError("the zip is encrypted.")
         if apps[0].file_size > APP_FILE_MAX:
-            raise CheckError("the .app exceeds the %d-byte file limit." % APP_FILE_MAX)
+            raise CheckError("the .app is over %d KiB." % (APP_FILE_MAX >> 10))
         return archive.read(apps[0])
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, EOFError, zlib.error) as e:
         raise CheckError("not a readable .zip (%s)." % esc(e))
@@ -376,13 +364,12 @@ def check_app(data, fw, report):
     if flags & FLAG_SAVE_SCREEN and not SCREEN_SAVE_LEN <= asset_size <= HEADER_ASSET_MAX:
         problems.append("a saved screen needs %d to %d bytes of assets, it has %d"
                         % (SCREEN_SAVE_LEN, HEADER_ASSET_MAX, asset_size))
-    if hdr_version >= 2:
-        pages_max = min(1 + MAP_MAX, limits.get("pool_pages_max", 1 + MAP_MAX))
-        if pages > pages_max:
-            problems.append("it takes %d KiB in the app pool (%d pages of 4 KiB with its header page%s), "
-                            "a community app %d KiB at most"
-                            % (pages * 4, pages, " and its record log" if flags & FLAG_LOG_MASK else "",
-                               pages_max * 4))
+    pages_max = limits.get("pool_pages_max")
+    if pages_max and pages > pages_max:
+        problems.append("it takes %d KiB in the app pool (%d pages of 4 KiB with its header page%s), "
+                        "a community app %d KiB at most"
+                        % (pages * 4, pages, " and its record log" if flags & FLAG_LOG_MASK else "",
+                           pages_max * 4))
     if len(data) != HEADER.size + code_size + asset_size:
         problems.append("the file is %d bytes, the header announces 64 + %d + %d"
                         % (len(data), code_size, asset_size))
@@ -556,12 +543,11 @@ def legacy_variant(old):
     return old.get("legacy")
 
 
-def check(body, fw, official, files=None, community=None, *, owner=None):
+def check(body, fw, official, files=None, community=None):
     """The report of a submission. official: catalog ids of the official apps,
     None when unknown. files: local bytes replacing the 'binary' and
     'screenshot' attachments. community: (GitHub login of the submitter,
-    community_apps()), None to leave the community catalog out. owner binds an
-    automated ZIP upload to the issue author's GitHub account."""
+    community_apps()), None to leave the community catalog out."""
     files = files or {}
     report = Report()
     f = parse_form(body)
@@ -574,7 +560,7 @@ def check(body, fw, official, files=None, community=None, *, owner=None):
         if data is None:
             data = payload(f["binary"], "app", APP_FILE_MAX)
         if data is None:
-            data = attachment(f["binary"], BINARY_MAX, owner=owner)
+            data = attachment(f["binary"], BINARY_MAX)
         report.binary = extract_app(data)
         report.app = check_app(report.binary, fw, report)
     except CheckError as e:
@@ -621,21 +607,11 @@ def check(body, fw, official, files=None, community=None, *, owner=None):
     return report
 
 
-def review_marker(body, report):
-    """Tie the review to the issue text and the exact binary and screen it checked."""
-    parts = (body.encode(), report.binary, report.frame)
-    digest = hashlib.sha256(b"".join(hashlib.sha256(part).digest() for part in parts)).hexdigest()
-    return "<!-- uvstudio-community-review:%s -->" % digest
-
-
-def render(report, fw, body=None):
+def render(report, fw):
     marks = {"ok": "✅", "warning": "⚠️", "error": "❌"}
     n = report.errors
     head = "✅ ready for review" if not n else "❌ %d problem%s to fix" % (n, "s" if n > 1 else "")
-    out = [MARKER]
-    if not n and body is not None:
-        out.append(review_marker(body, report))
-    out.extend(["## Submission check: " + head, ""])
+    out = [MARKER, "## Submission check: " + head, ""]
     out += ["- %s %s" % (marks[mark], text) for mark, text in report.lines]
     f, app = report.fields, report.app
     if f and app:
@@ -662,12 +638,6 @@ def render(report, fw, body=None):
     return "\n".join(out) + "\n"
 
 
-def review_comment(gh, number):
-    comments = gh.call("GET", "issues/%d/comments?per_page=100" % number)
-    return next((comment for comment in comments if comment["user"]["login"] == BOT
-                 and (comment["body"] or "").startswith(MARKER + "\n")), None)
-
-
 class GitHub:
     def __init__(self, repo, token):
         self.repo, self.token = repo, token
@@ -685,9 +655,10 @@ class GitHub:
     def publish(self, issue, text, passed, title):
         """One report comment per issue, updated in place; labels; the issue title."""
         number = issue["number"]
-        mine = review_comment(self, number)
+        comments = self.call("GET", "issues/%d/comments?per_page=100" % number)
+        mine = [c for c in comments if c["user"]["login"] == BOT and MARKER in (c["body"] or "")]
         if mine:
-            self.call("PATCH", "issues/comments/%d" % mine["id"], {"body": text})
+            self.call("PATCH", "issues/comments/%d" % mine[0]["id"], {"body": text})
         else:
             self.call("POST", "issues/%d/comments" % number, {"body": text})
         for name, (color, description) in LABELS.items():
@@ -740,8 +711,8 @@ def main():
         except Exception as e:
             print("official app list: %s" % e, file=sys.stderr)
 
-    report = check(body, fw, official, files, (owner, community_apps()) if owner else None, owner=owner)
-    text = render(report, fw, body)
+    report = check(body, fw, official, files, (owner, community_apps()) if owner else None)
+    text = render(report, fw)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
