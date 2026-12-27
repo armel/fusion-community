@@ -77,7 +77,7 @@ test('external author signs in, sends a large app once, and the bot can read and
     }
   });
   const request = (path, init) => worker.fetch(new Request(env.PUBLIC_ORIGIN + path, init), env);
-  const login = await request('/login?draft=' + id);
+  const login = await request('/login?popup=1&draft=' + id);
   const auth = new URL(login.headers.get('Location'));
   challenge = auth.searchParams.get('code_challenge');
   const callback = '/oauth/callback?' + new URLSearchParams({ state: auth.searchParams.get('state'), code: 'author-code' });
@@ -86,6 +86,7 @@ test('external author signs in, sends a large app once, and the bot can read and
   const studio = new URL(signedIn.headers.get('Location'));
   const fragment = new URLSearchParams(studio.hash.slice(1));
   assert.equal(fragment.get('community_draft'), id);
+  assert.equal(fragment.get('community_popup'), '1');
   const session = fragment.get('community_session');
   assert.ok(session);
   const payload = JSON.stringify({ id, binary: app.toString('base64url'), screen: 'uvstudio-screen:1:AAAA',

@@ -78,12 +78,13 @@ function login(env, url) {
   if (!UUID.test(draft || '')) throw new HttpError(400, 'invalid_draft');
   const state = randomBytes(24).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
+  const popup = url.searchParams.get('popup') === '1';
   const authorize = new URL('https://github.com/login/oauth/authorize');
   authorize.search = new URLSearchParams({
     client_id: env.GITHUB_CLIENT_ID, redirect_uri: publicCallback(env), scope: '', state, code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url')
   }).toString();
-  return redirect(authorize, browserCookie(makeTicket(env, 'login', { draft, state, verifier }, 600), 600));
+  return redirect(authorize, browserCookie(makeTicket(env, 'login', { draft, state, verifier, popup }, 600), 600));
 }
 
 async function github(url, { token, ...options } = {}) {
@@ -99,6 +100,7 @@ async function callback(request, env, url) {
   if (!loginState || !equal(url.searchParams.get('state'), loginState.state)) throw new HttpError(403, 'invalid_login');
   const studio = new URL(env.STUDIO_URL);
   const fragment = new URLSearchParams({ community_draft: loginState.draft });
+  if (loginState.popup) fragment.set('community_popup', '1');
   const code = url.searchParams.get('code');
   try {
     if (!code) throw new HttpError(403, 'login_cancelled');
@@ -107,12 +109,17 @@ async function callback(request, env, url) {
       body: new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET,
         redirect_uri: publicCallback(env), code, code_verifier: loginState.verifier })
     });
-    if (!oauth.access_token) throw new HttpError(403, 'login_failed');
+    if (!oauth.access_token) {
+      console.warn('GitHub OAuth refused the exchange', typeof oauth.error === 'string' ? oauth.error : 'missing_access_token');
+      throw new HttpError(403, 'login_failed');
+    }
     const user = await github(GITHUB + '/user', { token: oauth.access_token });
     if (!LOGIN.test(user.login || '')) throw new HttpError(403, 'login_failed');
     fragment.set('community_session', makeTicket(env, 'submit', { login: user.login }, 3600));
   } catch (error) {
-    fragment.set('community_error', error instanceof HttpError ? error.message : 'login_failed');
+    const reason = error instanceof HttpError ? error.message : 'login_failed';
+    if (reason !== 'login_cancelled') console.warn('GitHub sign-in failed', reason);
+    fragment.set('community_error', reason);
   }
   studio.hash = fragment.toString();
   return redirect(studio, browserCookie('', 0));
