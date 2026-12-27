@@ -40,6 +40,9 @@ jobs:
       - run: python tools/publish_app.py prepare --event "$GITHUB_EVENT_PATH" --message "$RUNNER_TEMP/message.txt" --entry "$RUNNER_TEMP/replaced.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMUNITY_WORKER_URL: ${{ vars.COMMUNITY_WORKER_URL }}
+          COMMUNITY_APP_LOGIN: ${{ vars.COMMUNITY_APP_LOGIN }}
+          COMMUNITY_WORKER_TOKEN: ${{ secrets.COMMUNITY_WORKER_TOKEN }}
       - id: push
         name: Commit and push
         run: |
@@ -55,6 +58,9 @@ jobs:
         run: python tools/publish_app.py announce --event "$GITHUB_EVENT_PATH" --entry "$RUNNER_TEMP/replaced.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMUNITY_WORKER_URL: ${{ vars.COMMUNITY_WORKER_URL }}
+          COMMUNITY_APP_LOGIN: ${{ vars.COMMUNITY_APP_LOGIN }}
+          COMMUNITY_WORKER_TOKEN: ${{ secrets.COMMUNITY_WORKER_TOKEN }}
 
   remove:
     if: github.event.label.name == 'removed'

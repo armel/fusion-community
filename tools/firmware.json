@@ -18,13 +18,13 @@
     },
     "2": {
       "firmware": "the app pool only (F4HWN after v7.0.0)",
-      "api_level": 6,
-      "pool_pages_max": 8
+      "api_level": 5,
+      "pool_pages_max": 65
     }
   },
   "radios": {
-    "UV-K1 / UV-K5 V3": 6,
-    "UV-K10 Pro": 6
+    "UV-K1 / UV-K5 V3": 5,
+    "UV-K10 Pro": 5
   },
   "shortcuts": {
     "1": "FM",

@@ -76,7 +76,7 @@ def publish(report, issue, now, root=ROOT):
         raise PublishError("the submission check finds %d problem%s: fix %s first."
                            % (report.errors, "s" if report.errors > 1 else "", "them" if report.errors > 1 else "it"))
     app, f = report.app, report.fields
-    owner = issue["user"]["login"]
+    owner = report.owner or issue["user"]["login"]
     manifest = load_manifest(root)
     old, problem = cs.catalog_update(app, owner, manifest["apps"])
     if problem:
@@ -186,7 +186,12 @@ def prepare(event, message_path, entry_path):
             official = cs.official_ids(fw, token)
         except Exception:
             official = None
-        report = cs.check(issue.get("body") or "", fw, official)
+        report = cs.check_issue(issue, fw, official)
+        if report.review:
+            comments = gh.call("GET", "issues/%d/comments?per_page=100" % number)
+            if not any(c["user"]["login"] == cs.BOT and cs.MARKER in (c["body"] or "").splitlines()
+                       and report.review in (c["body"] or "").splitlines() for c in comments):
+                raise PublishError("the bot has not checked this revision. Wait for check-passed, then approve it again.")
         message, old = publish(report, issue, utc_now())
     except PublishError as e:
         comment(gh, number, "❌ Not published: %s" % e)
@@ -229,6 +234,10 @@ def announce(event, entry_path):
             raise
     gh.call("POST", "issues/%d/labels" % number, {"labels": [name]})
     gh.call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "completed"})
+    try:
+        cs.worker_request(issue, method="DELETE")
+    except cs.CheckError as error:
+        print("Temporary upload cleanup: %s" % error)
     if old:
         try:
             comment(gh, old["issue"], "🔄 Replaced: **%s %s** (#%d) now stands in the Community tab of UV Studio."

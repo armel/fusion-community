@@ -14,14 +14,17 @@ prints the report; --app and --screenshot replace the attachment downloads,
 """
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
 import re
 import struct
 import sys
+import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 import zlib
 
@@ -83,7 +86,7 @@ LEAF_MAGIC = 0x32564C46       # "FLV2"
 LEAF_MAX = 64
 
 BINARY_MAX = 1 << 20     # downloaded zip
-APP_FILE_MAX = 32 << 10  # .app inside the zip: 8 pool pages at most
+APP_FILE_MAX = HEADER.size + HEADER_ASSET_MAX + MAP_MAX * SECTOR
 SHOT_MAX = 5 << 20       # downloaded screenshot
 SHOT_PIXELS = 1 << 22    # decoded screenshot
 
@@ -95,6 +98,7 @@ ATTACHMENT = re.compile(
 # What UV Studio's "Propose an app" panel writes in a field instead of an
 # attachment: the raw-deflated .app or 1024 LCD bytes, in base64url.
 PAYLOAD = re.compile(r"\buvstudio-(app|screen):1:([A-Za-z0-9_-]+)")
+WORKER_REF = re.compile(r"(?m)^uvstudio-worker:1:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$")
 
 LABELS = {
     "app-submission": ("1f6feb", "App submitted through the form"),
@@ -114,6 +118,8 @@ class Report:
         self.binary = None  # the .app bytes once extracted
         self.app = None     # header facts once the binary is read
         self.frame = None   # 1024 LCD bytes once the screenshot is decoded
+        self.owner = None   # authenticated GitHub login for a Worker submission
+        self.review = None  # fingerprint of a Worker submission ready for review
 
     def ok(self, text):
         self.lines.append(("ok", text))
@@ -250,7 +256,7 @@ def extract_app(data):
         if apps[0].flag_bits & 1:
             raise CheckError("the zip is encrypted.")
         if apps[0].file_size > APP_FILE_MAX:
-            raise CheckError("the .app is over %d KiB." % (APP_FILE_MAX >> 10))
+            raise CheckError("the .app exceeds the %d-byte file limit." % APP_FILE_MAX)
         return archive.read(apps[0])
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, EOFError, zlib.error) as e:
         raise CheckError("not a readable .zip (%s)." % esc(e))
@@ -364,7 +370,7 @@ def check_app(data, fw, report):
     if flags & FLAG_SAVE_SCREEN and not SCREEN_SAVE_LEN <= asset_size <= HEADER_ASSET_MAX:
         problems.append("a saved screen needs %d to %d bytes of assets, it has %d"
                         % (SCREEN_SAVE_LEN, HEADER_ASSET_MAX, asset_size))
-    pages_max = limits.get("pool_pages_max")
+    pages_max = min(1 + MAP_MAX, limits.get("pool_pages_max", 1 + MAP_MAX)) if hdr_version >= 2 else None
     if pages_max and pages > pages_max:
         problems.append("it takes %d KiB in the app pool (%d pages of 4 KiB with its header page%s), "
                         "a community app %d KiB at most"
@@ -607,11 +613,78 @@ def check(body, fw, official, files=None, community=None):
     return report
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def worker_request(issue, method="GET"):
+    matches = WORKER_REF.findall(parse_form(issue.get("body") or "").get("binary", ""))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise CheckError("expected one Community upload reference.")
+    if issue["user"]["login"] != os.environ.get("COMMUNITY_APP_LOGIN", ""):
+        raise CheckError("submit through UV Studio to use a Community upload reference.")
+    origin = urlsplit(os.environ.get("COMMUNITY_WORKER_URL", ""))
+    token = os.environ.get("COMMUNITY_WORKER_TOKEN", "")
+    if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or (
+            origin.path not in ("", "/") or origin.query or origin.fragment) or not token:
+        raise CheckError("the Community Worker is not configured.")
+    request = urllib.request.Request(
+        "https://%s/internal/submissions/%s/%d" % (origin.netloc, matches[0], issue["number"]),
+        method=method, headers={"Authorization": "Bearer " + token, "User-Agent": USER_AGENT})
+    for attempt in range(3):
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
+                if method == "DELETE":
+                    return True
+                binary = response.read(APP_FILE_MAX + 1)
+                owner = response.headers.get("X-Community-Owner", "")
+                digest = hashlib.sha256(binary).hexdigest()
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
+                    raise CheckError("the Community Worker did not return a GitHub account.")
+                if len(binary) > APP_FILE_MAX or response.headers.get("X-Community-SHA256") != digest:
+                    raise CheckError("the uploaded .app failed the size or integrity check.")
+                return binary, owner, digest
+        except urllib.error.HTTPError as error:
+            if method == "DELETE" and error.code == 404:
+                return True
+            if error.code == 425 and attempt < 2:
+                time.sleep(1)
+                continue
+            raise CheckError("the Community upload is unavailable (HTTP %d)." % error.code) from error
+        except OSError as error:
+            raise CheckError("could not reach the Community Worker.") from error
+
+
+def check_issue(issue, fw, official, files=None):
+    body = issue.get("body") or ""
+    try:
+        upload = worker_request(issue)
+    except CheckError as error:
+        report = Report()
+        report.error("**App binary**: %s" % esc(error))
+        return report
+    if upload is None:
+        return check(body, fw, official, files, (issue["user"]["login"], community_apps()))
+    binary, owner, digest = upload
+    report = check(body, fw, official, {**(files or {}), "binary": binary}, (owner, community_apps()))
+    report.owner = owner
+    if not report.errors:
+        snapshot = hashlib.sha256(json.dumps([body, digest, owner]).encode()).hexdigest()
+        report.review = "<!-- uvstudio-community-review:%s -->" % snapshot
+    return report
+
+
 def render(report, fw):
     marks = {"ok": "✅", "warning": "⚠️", "error": "❌"}
     n = report.errors
     head = "✅ ready for review" if not n else "❌ %d problem%s to fix" % (n, "s" if n > 1 else "")
-    out = [MARKER, "## Submission check: " + head, ""]
+    out = [MARKER]
+    if report.review:
+        out.append(report.review)
+    out.extend(["## Submission check: " + head, ""])
     out += ["- %s %s" % (marks[mark], text) for mark, text in report.lines]
     f, app = report.fields, report.app
     if f and app:
@@ -711,7 +784,8 @@ def main():
         except Exception as e:
             print("official app list: %s" % e, file=sys.stderr)
 
-    report = check(body, fw, official, files, (owner, community_apps()) if owner else None)
+    report = check_issue(issue, fw, official, files) if issue else check(
+        body, fw, official, files, (owner, community_apps()) if owner else None)
     text = render(report, fw)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
