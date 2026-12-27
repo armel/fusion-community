@@ -182,11 +182,14 @@ class AnnounceTest(unittest.TestCase):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root)
         self.calls = []
-        calls = self.calls
+        self.report = []   # the comments of the submission: the bot's report
+        calls, comments = self.calls, self.report
 
         class FakeGitHub:
             def call(self, method, path, data=None):
                 calls.append((method, path, (data or {}).get("body", "")))
+                if method == "GET" and path.endswith("/comments?per_page=100"):
+                    return comments
                 return {"permission": "write"} if method == "GET" else {}
 
         publish, load = pa.publish, pa.load_manifest
@@ -197,13 +200,18 @@ class AnnounceTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def run_workflow(self, version, number, hdr=1):
-        """The GitHub calls of the publish job for a submission of Sky Watch."""
+    def run_workflow(self, version, number, hdr=1, checked=None):
+        """The GitHub calls of the publish job for a submission of Sky Watch,
+        checked by the bot as it stands, or as the text given."""
         temp = tempfile.mkdtemp(dir=self.root)   # $RUNNER_TEMP, new for each job
         event = {"issue": {"number": number, "user": {"login": "f4xyz"}, "body": submission_body(version, hdr=hdr)},
                  "sender": {"login": "armel"}}
+        self.report[:] = [{"user": {"login": cs.BOT},
+                           "body": "%s\n%s\n" % (cs.MARKER, cs.review_mark(checked or event["issue"]["body"]))}]
         del self.calls[:]
         pa.prepare(event, os.path.join(temp, "message.txt"), os.path.join(temp, "replaced.json"))
+        if not os.path.exists(os.path.join(temp, "message.txt")):
+            return self.calls
         pa.announce(event, os.path.join(temp, "replaced.json"))
         return [(method, path, body) for method, path, body in self.calls if method != "GET"]
 
@@ -219,6 +227,20 @@ class AnnounceTest(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "issues/3/comments"))
         self.assertIn("**Sky Watch 1.1** (#7) now stands in the Community tab", note)
         self.assertEqual(drop, ("DELETE", "issues/3/labels/published", ""))
+
+    def test_publishes_only_the_text_the_bot_checked(self):
+        calls = self.run_workflow("1.0", 3, checked="the issue before its last edit")
+        self.assertIn("the bot has not checked this revision", calls[-2][2])
+        self.assertEqual(calls[-1][:2], ("DELETE", "issues/3/labels/approved"))
+        self.assertEqual(pa.load_manifest()["apps"], [])
+
+    def test_erases_the_uploaded_app_once_published(self):
+        digest = "ab" * 32
+        with mock.patch.object(cs, "upload_request") as request:
+            cs.forget_upload(form_body(**{"App binary": "uvstudio-upload:1:" + digest}))
+            request.assert_called_once_with(digest, "DELETE")
+            cs.forget_upload(submission_body())
+            self.assertEqual(request.call_count, 1)
 
     def test_header_version_2_announcement(self):
         self.run_workflow("1.0", 3)

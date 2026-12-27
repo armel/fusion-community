@@ -3,14 +3,6 @@
   "main": "src/index.mjs",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  "vars": {
-    "STUDIO_URL": "https://armel.github.io/uvstudio/index.html",
-    "PUBLIC_ORIGIN": "https://uvstudio-community.armel-fauveau.workers.dev",
-    "GITHUB_REPOSITORY": "armel/fusion-community",
-    "GITHUB_APP_ID": "6422279",
-    "GITHUB_INSTALLATION_ID": "198284313",
-    "GITHUB_CLIENT_ID": "Ov23liQSjUmn4hDnydwH"
-  },
   "durable_objects": {
     "bindings": [{ "name": "SUBMISSIONS", "class_name": "Submission" }]
   },

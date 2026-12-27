@@ -1,8 +1,10 @@
+import hashlib
 import io
 import os
 import re
 import sys
 import unittest
+import urllib.error
 import zipfile
 import zlib
 from unittest import mock
@@ -401,25 +403,40 @@ class BinaryTest(unittest.TestCase):
         self.assertIn("it takes 264 KiB in the app pool (66 pages", self.problems(too_big)[1])
 
 
-class WorkerTest(unittest.TestCase):
-    def test_worker_submission_binds_the_binary_and_review_to_the_verified_author(self):
-        import hashlib
-        binary = make_app(hdr=2, api=5, assets=b"a" * (48 * 1024))
-        ref = "uvstudio-worker:1:12345678-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-        body = form_body(**{"App binary": ref, "Screenshot": uvstudio_payload("screen", sample_frame())})
-        issue = {"number": 123, "user": {"login": "uvstudio-community[bot]"}, "body": body}
-        digest = hashlib.sha256(binary).hexdigest()
-        with mock.patch.object(cs, "worker_request", return_value=(binary, "f4xyz", digest)):
-            report = cs.check_issue(issue, FW, frozenset())
-            changed = cs.check_issue({**issue, "body": body.replace("Track satellite", "Find satellite")}, FW, frozenset())
+class UploadTest(unittest.TestCase):
+    """The .app UV Studio uploaded to the Community Worker, named by its SHA-256."""
+    BINARY = make_app(hdr=2, api=5, assets=b"a" * (48 * 1024))
+    DIGEST = hashlib.sha256(BINARY).hexdigest()
+
+    def report(self, answer, digest=DIGEST):
+        body = form_body(**{"App binary": "```text\nuvstudio-upload:1:%s\n```" % digest,
+                            "Screenshot": uvstudio_payload("screen", sample_frame())})
+        env = {"COMMUNITY_WORKER_URL": "https://worker.example", "COMMUNITY_WORKER_TOKEN": "secret"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", side_effect=answer) as opened:
+            report = cs.check(body, FW, frozenset(), community=("f4xyz", []))
+        self.assertEqual(opened.call_args.args[0].full_url, "https://worker.example/apps/" + digest)
+        self.assertEqual(opened.call_args.args[0].get_header("Authorization"), "Bearer secret")
+        return report
+
+    def test_reads_the_app_the_issue_names(self):
+        report = self.report(lambda *a, **k: io.BytesIO(self.BINARY))
         self.assertEqual(errors(report), [])
-        self.assertEqual(report.owner, "f4xyz")
-        self.assertEqual(report.app["pages"], 14)
-        self.assertIn(report.review, cs.render(report, FW))
-        self.assertNotEqual(report.review, changed.review)
-        with mock.patch.dict(os.environ, {"COMMUNITY_APP_LOGIN": "uvstudio-community[bot]"}):
-            forged = cs.check_issue({**issue, "user": {"login": "f4xyz"}}, FW, frozenset())
-        self.assertIn("submit through UV Studio", " ".join(errors(forged)))
+        self.assertEqual((report.app["pages"], report.binary), (14, self.BINARY))
+
+    def test_refuses_another_file(self):
+        report = self.report(lambda *a, **k: io.BytesIO(make_app()))
+        self.assertIn("not the one this issue names", " ".join(errors(report)))
+
+    def test_says_when_the_file_is_gone(self):
+        def gone(request, **_):
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+        self.assertIn("submit it again from UV Studio", " ".join(errors(self.report(gone))))
+
+    def test_the_report_names_the_text_it_checked(self):
+        report = cs.Report()
+        report.review = cs.review_mark("one text")
+        self.assertIn(report.review, cs.render(report, FW).splitlines())
+        self.assertNotEqual(report.review, cs.review_mark("another text"))
 
 
 class FormTest(unittest.TestCase):
