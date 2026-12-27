@@ -5,6 +5,7 @@ import sys
 import unittest
 import zipfile
 import zlib
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -158,12 +159,30 @@ class PayloadTest(unittest.TestCase):
 
     def test_payload_size_limit(self):
         with self.assertRaisesRegex(cs.CheckError, "too large"):
-            cs.payload(uvstudio_payload("app", b"\0" * 40000), "app", cs.APP_FILE_MAX)
+            cs.payload(uvstudio_payload("app", b"\0" * (cs.APP_FILE_MAX + 1)), "app", cs.APP_FILE_MAX)
 
     def test_one_payload_per_field(self):
         twice = uvstudio_payload("app", make_app()) * 2
         with self.assertRaisesRegex(cs.CheckError, "found 2"):
             cs.payload(twice, "app", cs.APP_FILE_MAX)
+
+    def test_release_zip_must_match_the_release_and_issue_author(self):
+        url = ("https://github.com/armel/intake/releases/download/incoming/"
+               "uvstudio-f4xyz--abcdefghijklmnopqrstuvwx--skywatch-1.0.zip")
+        package = zipped({"SkyWatch.app": make_app()})
+        env = {"INTAKE_RELEASE_REPO": "armel/intake", "INTAKE_RELEASE_TAG": "incoming"}
+        screen = uvstudio_payload("screen", sample_frame())
+        with mock.patch.dict(os.environ, env), Downloads({url: package}):
+            body = form_body(**{"App binary": "[ZIP](%s)" % url, "Screenshot": screen})
+            checked = cs.check(body, FW, frozenset(), owner="F4XYZ")
+            self.assertEqual(errors(checked), [])
+            self.assertEqual(checked.app["id"], "skywatch")
+            wrong_owner = cs.check(body, FW, frozenset(), owner="another-user")
+            self.assertIn("account used to upload", " ".join(errors(wrong_owner)))
+            for other in (url.replace("/armel/intake/", "/someone/else/"),
+                          url.replace("/incoming/", "/another-release/"), url + "/extra"):
+                altered = body.replace(url, other)
+                self.assertIn("drop the file", " ".join(errors(cs.check(altered, FW, frozenset(), owner="f4xyz"))))
 
 
 @unittest.skipUnless(Image, "Pillow is needed for the screenshots")
@@ -332,10 +351,10 @@ class BinaryTest(unittest.TestCase):
         return [text for mark, text in report.lines if mark == "warning"]
 
     def test_header_version_2(self):
-        # a plain app, then a paged one with a record log, both within 8 pages
-        app, problems = self.problems(make_app(hdr=2, api=6, assets=b"a" * 5000))
+        # A plain app with large assets, then a paged one with a record log.
+        app, problems = self.problems(make_app(hdr=2, api=5, assets=b"a" * (48 * 1024)))
         self.assertEqual(problems, "")
-        self.assertEqual((app["hdr"], app["pages"]), (2, 3))
+        self.assertEqual((app["hdr"], app["pages"]), (2, 14))
         code = paged_code()
         app, problems = self.problems(make_app(hdr=2, api=5, code=code, flags=0x1021))
         self.assertEqual(problems, "")
@@ -346,14 +365,10 @@ class BinaryTest(unittest.TestCase):
 
     def test_header_version_2_checks(self):
         cases = {
-            "takes 36 KiB in the app pool (9 pages of 4 KiB with its header page and its record log)":
-                make_app(hdr=2, api=5, code=paged_code(), flags=0x1061),
-            "takes 36 KiB in the app pool (9 pages of 4 KiB with its header page)":
-                make_app(hdr=2, api=5, code=paged_code(leaves=(b"\x01" * 3000,) * 10), flags=0x1001),
             "4098 bytes of code, 4096 at most (a larger app is a paged app)":
                 make_app(hdr=2, code=b"\0" * 4098),
             "a paged app needs API level 5": make_app(hdr=2, api=4, code=paged_code(), flags=0x1001),
-            "needs API level 7": make_app(hdr=2, api=7),
+            "needs API level 6": make_app(hdr=2, api=6),
             "no FLV2 leaf directory": make_app(hdr=2, api=5, code=b"\0" * 5000, flags=0x1001),
             "the root CRC does not match": make_app(hdr=2, api=5, code=paged_code(root_crc=1), flags=0x1001),
             "leaf 1 does not fit": make_app(hdr=2, api=5, code=paged_code(win_size=0x400), flags=0x1001),
@@ -373,17 +388,30 @@ class BinaryTest(unittest.TestCase):
                 self.assertIsNone(app)
                 self.assertIn(expected, problems)
 
+    def test_app_pool_boundary_through_zip_submission(self):
+        body = form_body(Screenshot=uvstudio_payload("screen", sample_frame()))
+        code = paged_code(root=b"\x00\xbf", leaves=(b"\x01" * 4080,) * 64, win_off=4, win_size=4092)
+        for size in (3840, 3841):
+            with self.subTest(asset_size=size):
+                app = make_app(hdr=2, api=5, code=code, assets=b"a" * size, flags=0x1001)
+                files = {"binary": zipped({"SkyWatch.app": app})}
+                report = cs.check(body, FW, frozenset(), files)
+                if size == 3840:
+                    self.assertFalse(errors(report))
+                    self.assertEqual(report.app["pages"], 65)
+                else:
+                    self.assertIn("it takes 264 KiB in the app pool (66 pages of 4 KiB",
+                                  " ".join(errors(report)))
+
     def test_warnings(self):
-        # Both radios are at API level 6: an app of that level runs on both.
-        self.assertEqual(self.warnings(make_app(hdr=2, api=6)), [])
-        behind = dict(FW, radios={**FW["radios"], "UV-K1 / UV-K5 V3": 5})
+        self.assertEqual(self.warnings(make_app(hdr=2, api=5)), [])
+        behind = dict(FW, radios={**FW["radios"], "UV-K1 / UV-K5 V3": 4})
         report = cs.Report()
-        cs.check_app(make_app(hdr=2, api=6), behind, report)
+        cs.check_app(make_app(hdr=2, api=5), behind, report)
         self.assertEqual([text for mark, text in report.lines if mark == "warning"],
-                         ["Needs API level 6: not on UV-K1 / UV-K5 V3 yet, where the radio refuses to start it"])
+                         ["Needs API level 5: not on UV-K1 / UV-K5 V3 yet, where the radio refuses to start it"])
         self.assertEqual(self.warnings(make_app(flags=0x601)),
                          ["Claims the APRS shortcut of the radio: installed before the official app, it takes its place"])
-        self.assertEqual(self.warnings(make_app(hdr=2, api=5)), [])
 
     def test_zip_holds_one_app(self):
         data = make_app()
@@ -396,8 +424,8 @@ class BinaryTest(unittest.TestCase):
             cs.extract_app(zipped({"a.bin": data}))
         with self.assertRaisesRegex(cs.CheckError, "not a readable .zip"):
             cs.extract_app(b"PK\x03\x04 broken")
-        with self.assertRaisesRegex(cs.CheckError, "over 32 KiB"):
-            cs.extract_app(zipped({"big.app": b"\0" * (33 << 10)}))
+        with self.assertRaisesRegex(cs.CheckError, "exceeds the .* file limit"):
+            cs.extract_app(zipped({"big.app": b"\0" * (cs.APP_FILE_MAX + 1)}))
 
 
 class FormTest(unittest.TestCase):

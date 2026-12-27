@@ -31,3 +31,5 @@ jobs:
       - run: python tools/check_submission.py --event "$GITHUB_EVENT_PATH"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INTAKE_RELEASE_REPO: ${{ vars.INTAKE_RELEASE_REPO }}
+          INTAKE_RELEASE_TAG: ${{ vars.INTAKE_RELEASE_TAG }}
