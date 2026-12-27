@@ -1,13 +1,18 @@
 # UV Studio Community Worker
 
-The Worker signs authors in with GitHub, receives the raw .app from UV Studio over HTTPS and opens the Community issue. A private SQLite-backed Durable Object keeps each pending file. The GitHub Actions bot reads the exact file and verified author for that issue, records its check, and publishes only when a maintainer adds **approved**. Once GitHub confirms the catalog commit, the bot removes the pending copy. Unpublished uploads expire after 30 days.
+Carries the `.app` of a submission from UV Studio to the GitHub bot: a file of up to 260 KiB fits neither a link nor an issue. It knows nothing of GitHub, and nobody signs in to it. The author of a submission is the GitHub account that opens the issue.
 
-## Production setup
+1. UV Studio posts the raw `.app` to `/apps` and gets its SHA-256.
+2. It opens the GitHub issue already written, with a line `uvstudio-upload:1:<SHA-256>`. The author clicks **Create**.
+3. The bot reads the file back with `GET /apps/<SHA-256>` and its token, and checks it against that SHA-256: the file cannot change after the review.
+4. Once the app is published, the bot erases the file with `DELETE /apps/<SHA-256>`.
 
-1. Deploy this directory as a separate Workers application on the existing Cloudflare account. The SQLite migration and the per-author rate limit are in `wrangler.jsonc`. Use `npx wrangler deploy`.
-2. Register a private GitHub App with webhooks disabled. Grant **Issues: read and write** and install it on **only** `armel/fusion-community`. Separately register a GitHub OAuth App for author sign-in, with a callback URL equal to the deployed Worker origin followed by `/oauth/callback`. The OAuth flow requests no scopes and only verifies public GitHub identity. The private App opens issues and the catalog Actions token commits published files.
-3. Configure `PUBLIC_ORIGIN`, `GITHUB_APP_ID` and `GITHUB_INSTALLATION_ID` for the private App, and the OAuth App's `GITHUB_CLIENT_ID`. Add the OAuth App's `GITHUB_CLIENT_SECRET` and the private App's `GITHUB_PRIVATE_KEY` as Worker secrets. Add two distinct random secrets of at least 32 characters named `SESSION_SECRET` and `BOT_TOKEN`. The public Worker returns HTTP 503 from `/health` until configured.
-4. On `fusion-community`, set the Actions variables `COMMUNITY_WORKER_URL` and `COMMUNITY_APP_LOGIN` to the Worker origin and the App bot login. Add the Actions secret `COMMUNITY_WORKER_TOKEN` with the same value as the Worker `BOT_TOKEN`. The token can only retrieve and purge the submitted file bound to an issue.
-5. After the Worker and GitHub bot are ready, set the `uvstudio-community-intake` meta tag in UV Studio to the Worker origin. Then publish the site.
+Each file is kept in a SQLite-backed Durable Object. It expires 2 days after the upload if the bot never read it (the issue was not created), and 30 days after the last read otherwise. The Worker takes only files with the header and the size of an app, 6 a minute per IP address and Cloudflare location.
 
-The cap for header version 2 is 65 flash pages, or 260 KiB. The existing inline issue path remains available on a site with no configured Worker. Set the GitHub repository's Watch setting to Issues to receive new submission notifications.
+## Setup
+
+1. In this directory, `npx wrangler deploy`, then `npx wrangler secret put BOT_TOKEN` with a random value of at least 32 characters. Without it, the Worker hands nothing out.
+2. On `fusion-community`, set the Actions variable `COMMUNITY_WORKER_URL` to the origin of the Worker, and the Actions secret `COMMUNITY_WORKER_TOKEN` to the value of `BOT_TOKEN`.
+3. In UV Studio, `UPLOAD_URL` in `js/app-submit.js` is that origin followed by `/apps`.
+
+Run the tests with `node --test test.mjs`.

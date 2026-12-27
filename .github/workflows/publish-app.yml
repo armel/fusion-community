@@ -41,7 +41,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMUNITY_WORKER_URL: ${{ vars.COMMUNITY_WORKER_URL }}
-          COMMUNITY_APP_LOGIN: ${{ vars.COMMUNITY_APP_LOGIN }}
           COMMUNITY_WORKER_TOKEN: ${{ secrets.COMMUNITY_WORKER_TOKEN }}
       - id: push
         name: Commit and push
@@ -59,7 +58,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMUNITY_WORKER_URL: ${{ vars.COMMUNITY_WORKER_URL }}
-          COMMUNITY_APP_LOGIN: ${{ vars.COMMUNITY_APP_LOGIN }}
           COMMUNITY_WORKER_TOKEN: ${{ secrets.COMMUNITY_WORKER_TOKEN }}
 
   remove:

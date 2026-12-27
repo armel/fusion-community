@@ -1,116 +1,86 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import worker, { Submission } from './src/index.mjs';
 
+const DAY = 24 * 60 * 60 * 1000;
+
 class Storage {
   data = new Map();
-  get(key) {
-    return Array.isArray(key)
-      ? new Map(key.filter(k => this.data.has(k)).map(k => [k, this.data.get(k)]))
-      : this.data.get(key);
-  }
-  put(key, value) {
-    if (typeof key === 'string') this.data.set(key, value);
-    else for (const [k, item] of Object.entries(key)) this.data.set(k, item);
-  }
-  transaction(run) { return run(this); }
-  setAlarm(time) { this.alarm = time; }
-  deleteAlarm() { this.alarm = null; }
+  due = null;
+  get(key) { return this.data.get(key); }
+  put(key, value) { this.data.set(key, value); }
+  getAlarm() { return this.due; }
+  setAlarm(time) { this.due = time; }
+  deleteAlarm() { this.due = null; }
   deleteAll() { this.data.clear(); }
 }
 
-test('external author signs in, sends a large app once, and the bot can read and purge it', async t => {
-  const id = '12345678-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  const storage = new Storage();
-  const object = new Submission({ storage });
-  const env = {
-    STUDIO_URL: 'https://armel.github.io/uvstudio/index.html',
-    PUBLIC_ORIGIN: 'https://uvstudio-community.example.workers.dev',
-    GITHUB_REPOSITORY: 'armel/fusion-community',
-    GITHUB_CLIENT_ID: 'test-client-id', GITHUB_CLIENT_SECRET: 'test-oauth-secret', GITHUB_APP_ID: '19',
-    GITHUB_PRIVATE_KEY: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }),
-    GITHUB_INSTALLATION_ID: '10',
-    SESSION_SECRET: 'test-session-signing-key-never-use-in-prod',
-    BOT_TOKEN: 'test-bot-access-token-never-use-in-prod',
-    SUBMISSION_LIMIT: { limit: async ({ key }) => ({ success: key === 'external-author' }) },
-    SUBMISSIONS: { idFromName: value => value, get: name => {
-      assert.equal(name, id);
-      return { fetch: (url, init) => object.fetch(new Request(url, init)) };
-    } }
-  };
-  const app = Buffer.alloc(64 + 2 + 48 * 1024);
+function makeApp(assets) {
+  const app = Buffer.alloc(64 + 2 + assets);
   app.write('FAP1');
   app.writeUInt16LE(2, 4);
   app.writeUInt32LE(2, 8);
-  app.write('Sky Watch', 20);
-  app.write('1.0', 36);
-  app.writeUInt16LE(48 * 1024, 60);
-  let publishedIssues = 0;
-  let challenge = '';
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const target = new URL(url);
-    switch (target.pathname) {
-      case '/login/oauth/access_token':
-        assert.equal(options.headers['Content-Type'], 'application/x-www-form-urlencoded');
-        assert.equal(new URLSearchParams(options.body).get('code'), 'author-code');
-        assert.equal(createHash('sha256').update(new URLSearchParams(options.body).get('code_verifier')).digest('base64url'), challenge);
-        return Response.json({ access_token: 'author-token' });
-      case '/user':
-        assert.equal(options.headers.Authorization, 'Bearer author-token');
-        return Response.json({ login: 'External-Author' });
-      case '/app/installations/10/access_tokens':
-        assert.match(options.headers.Authorization, /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
-        assert.equal(JSON.parse(Buffer.from(options.headers.Authorization.split('.')[1], 'base64url')).iss, env.GITHUB_APP_ID);
-        assert.deepEqual(JSON.parse(options.body), { repositories: ['fusion-community'], permissions: { issues: 'write' } });
-        return Response.json({ token: 'installation-token' });
-      case '/repos/armel/fusion-community/issues': {
-        assert.equal(options.headers.Authorization, 'Bearer installation-token');
-        const issue = JSON.parse(options.body);
-        assert.equal(issue.title, '[App] Sky Watch 1.0');
-        assert.ok(issue.body.includes('uvstudio-worker:1:' + id));
-        assert.ok(issue.body.includes('@External-Author'));
-        assert.equal(issue.body.includes(app.toString('base64url')), false);
-        publishedIssues++;
-        return Response.json({ number: 42 });
-      }
-      default: assert.fail('Unexpected GitHub endpoint: ' + target.pathname);
-    }
-  });
-  const request = (path, init) => worker.fetch(new Request(env.PUBLIC_ORIGIN + path, init), env);
-  const login = await request('/login?popup=1&draft=' + id);
-  const auth = new URL(login.headers.get('Location'));
-  challenge = auth.searchParams.get('code_challenge');
-  const callback = '/oauth/callback?' + new URLSearchParams({ state: auth.searchParams.get('state'), code: 'author-code' });
-  assert.equal((await request(callback)).status, 403);
-  const signedIn = await request(callback, { headers: { Cookie: login.headers.get('Set-Cookie').split(';')[0] } });
-  const studio = new URL(signedIn.headers.get('Location'));
-  const fragment = new URLSearchParams(studio.hash.slice(1));
-  assert.equal(fragment.get('community_draft'), id);
-  assert.equal(fragment.get('community_popup'), '1');
-  const session = fragment.get('community_session');
-  assert.ok(session);
-  const payload = JSON.stringify({ id, binary: app.toString('base64url'), screen: 'uvstudio-screen:1:AAAA',
-    fields: { author: 'External Author', category: 'Tools', description: 'Watch satellite passes.', firmware: '', source: '' },
-    consent: true });
-  const options = { method: 'POST', headers: { Origin: studio.origin, Authorization: 'Bearer ' + session,
-    'Content-Type': 'application/json' }, body: payload };
-  assert.equal((await request('/submissions', { ...options, headers: { ...options.headers, Origin: 'https://other.example' } })).status, 403);
-  const submission = await request('/submissions', options);
-  assert.equal(submission.status, 201);
-  assert.equal(submission.headers.get('Access-Control-Allow-Origin'), studio.origin);
-  assert.deepEqual(await submission.json(), { issue: 'https://github.com/armel/fusion-community/issues/42' });
-  assert.equal((await request('/submissions', options)).status, 200);
-  assert.equal(publishedIssues, 1);
-  assert.equal((await request('/internal/submissions/' + id + '/42')).status, 403);
-  const bot = { headers: { Authorization: 'Bearer ' + env.BOT_TOKEN } };
-  assert.equal((await request('/internal/submissions/' + id + '/43', bot)).status, 404);
-  const approved = await request('/internal/submissions/' + id + '/42', bot);
-  assert.equal(approved.headers.get('X-Community-Owner'), 'External-Author');
-  assert.equal(approved.headers.get('X-Community-SHA256'), createHash('sha256').update(app).digest('hex'));
-  assert.deepEqual(Buffer.from(await approved.arrayBuffer()), app);
-  assert.ok(storage.alarm > Date.now());
-  assert.equal((await request('/internal/submissions/' + id + '/42', { ...bot, method: 'DELETE' })).status, 200);
-  assert.equal((await request('/internal/submissions/' + id + '/42', bot)).status, 404);
-  assert.equal(storage.alarm, null);
+  app.writeUInt16LE(assets, 60);
+  return app;
+}
+
+function setup() {
+  const storages = new Map();
+  const env = {
+    BOT_TOKEN: 'test-bot-access-token-never-use-in-prod',
+    SUBMISSION_LIMIT: { limit: async ({ key }) => ({ success: key !== '203.0.113.9' }) },
+    SUBMISSIONS: { idFromName: id => id, get: id => {
+      if (!storages.has(id)) storages.set(id, new Storage());
+      const object = new Submission({ storage: storages.get(id) });
+      return { fetch: (url, init) => object.fetch(new Request(url, init)) };
+    } }
+  };
+  const request = (path, init) => worker.fetch(new Request('https://worker.example' + path, init), env);
+  const bot = method => ({ method, headers: { Authorization: 'Bearer ' + env.BOT_TOKEN } });
+  return { env, storages, request, bot };
+}
+
+test('hands the bot the exact file any page uploaded, by its SHA-256', async () => {
+  const { storages, request, bot } = setup();
+  const app = makeApp(48 * 1024);
+  const sha = createHash('sha256').update(app).digest('hex');
+  const sent = await request('/apps', { method: 'POST', body: app });
+  assert.equal(sent.status, 201);
+  assert.equal(sent.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.deepEqual(await sent.json(), { id: sha });
+  const storage = storages.get(sha);
+  assert.ok(Math.abs(storage.due - Date.now() - 2 * DAY) < 60000);
+
+  assert.equal((await request('/apps/' + sha)).status, 403);
+  assert.equal((await request('/apps/' + sha, { headers: { Authorization: 'Bearer x' } })).status, 403);
+  assert.equal((await request('/apps/' + '0'.repeat(64), bot('GET'))).status, 404);
+  assert.deepEqual(Buffer.from(await (await request('/apps/' + sha, bot('GET'))).arrayBuffer()), app);
+  assert.ok(Math.abs(storage.due - Date.now() - 30 * DAY) < 60000);
+  // Sent again, it is the same file, kept as long.
+  assert.deepEqual(await (await request('/apps', { method: 'POST', body: app })).json(), { id: sha });
+  assert.ok(Math.abs(storage.due - Date.now() - 30 * DAY) < 60000);
+
+  assert.equal((await request('/apps/' + sha, bot('DELETE'))).status, 200);
+  assert.equal((await request('/apps/' + sha, bot('GET'))).status, 404);
+  assert.equal(storage.due, null);
+});
+
+test('refuses what is not an app, is too large or comes too often', async () => {
+  const { env, storages, request, bot } = setup();
+  const error = async (init, status, code) => {
+    const response = await request('/apps', { method: 'POST', ...init });
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error: code });
+  };
+  await error({ body: 'hello' }, 400, 'invalid_app');
+  await error({}, 400, 'invalid_app');
+  await error({ body: makeApp(100).subarray(0, 120) }, 400, 'invalid_app');
+  await error({ body: Buffer.alloc(64 + 3840 + 64 * 4096 + 1) }, 413, 'file_too_large');
+  await error({ body: makeApp(100), headers: { 'CF-Connecting-IP': '203.0.113.9' } }, 429, 'rate_limited');
+  assert.equal(storages.size, 0);
+  // Without its secret, the Worker hands nothing out.
+  const blank = bot('GET');
+  env.BOT_TOKEN = undefined;
+  assert.equal((await request('/apps/' + '0'.repeat(64), blank)).status, 403);
 });
