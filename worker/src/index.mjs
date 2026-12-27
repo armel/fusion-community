@@ -90,7 +90,14 @@ function login(env, url) {
 async function github(url, { token, ...options } = {}) {
   const requestHeaders = { Accept: 'application/vnd.github+json', 'User-Agent': 'uvstudio-community', ...options.headers };
   if (token) requestHeaders.Authorization = 'Bearer ' + token;
-  const response = await fetch(url, { ...options, headers: requestHeaders, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  const response = await fetch(url, { ...options, headers: requestHeaders, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get('Location');
+    const next = location && new URL(location, url);
+    const path = next && /^\/[A-Za-z/_-]{1,60}$/.test(next.pathname) ? next.pathname : 'masked';
+    console.warn('GitHub redirect', response.status, next?.hostname || 'missing', path);
+    throw new HttpError(502, 'github_redirect');
+  }
   if (!response.ok) throw new HttpError(502, 'github_error');
   return response.json();
 }
@@ -102,23 +109,31 @@ async function callback(request, env, url) {
   const fragment = new URLSearchParams({ community_draft: loginState.draft });
   if (loginState.popup) fragment.set('community_popup', '1');
   const code = url.searchParams.get('code');
+  let phase = 'exchange';
   try {
     if (!code) throw new HttpError(403, 'login_cancelled');
     const oauth = await github('https://github.com/login/oauth/access_token', {
-      method: 'POST', headers: { Accept: 'application/json' },
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET,
-        redirect_uri: publicCallback(env), code, code_verifier: loginState.verifier })
+        redirect_uri: publicCallback(env), code, code_verifier: loginState.verifier }).toString()
     });
     if (!oauth.access_token) {
       console.warn('GitHub OAuth refused the exchange', typeof oauth.error === 'string' ? oauth.error : 'missing_access_token');
       throw new HttpError(403, 'login_failed');
     }
+    phase = 'profile';
     const user = await github(GITHUB + '/user', { token: oauth.access_token });
-    if (!LOGIN.test(user.login || '')) throw new HttpError(403, 'login_failed');
+    if (!LOGIN.test(user.login || '')) throw new HttpError(403, 'github_identity_missing');
     fragment.set('community_session', makeTicket(env, 'submit', { login: user.login }, 3600));
   } catch (error) {
     const reason = error instanceof HttpError ? error.message : 'login_failed';
-    if (reason !== 'login_cancelled') console.warn('GitHub sign-in failed', reason);
+    if (reason !== 'login_cancelled') {
+      const errorType = ['HttpError', 'TypeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(error?.name)
+        ? error.name : 'Error';
+      const keywords = ['redirect', 'timeout', 'abort', 'json', 'body', 'signal', 'url', 'header', 'method', 'fetch', 'network'];
+      const detail = keywords.filter(word => String(error?.message).toLowerCase().includes(word)).join(',');
+      console.warn('GitHub sign-in failed', reason, phase, errorType, detail);
+    }
     fragment.set('community_error', reason);
   }
   studio.hash = fragment.toString();

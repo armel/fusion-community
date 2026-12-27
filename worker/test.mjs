@@ -52,8 +52,9 @@ test('external author signs in, sends a large app once, and the bot can read and
     const target = new URL(url);
     switch (target.pathname) {
       case '/login/oauth/access_token':
-        assert.equal(options.body.get('code'), 'author-code');
-        assert.equal(createHash('sha256').update(options.body.get('code_verifier')).digest('base64url'), challenge);
+        assert.equal(options.headers['Content-Type'], 'application/x-www-form-urlencoded');
+        assert.equal(new URLSearchParams(options.body).get('code'), 'author-code');
+        assert.equal(createHash('sha256').update(new URLSearchParams(options.body).get('code_verifier')).digest('base64url'), challenge);
         return Response.json({ access_token: 'author-token' });
       case '/user':
         assert.equal(options.headers.Authorization, 'Bearer author-token');
