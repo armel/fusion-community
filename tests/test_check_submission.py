@@ -1,10 +1,12 @@
+import email.message
 import hashlib
 import io
 import os
 import re
 import sys
 import unittest
-import urllib.error
+import urllib.request
+import urllib.response
 import zipfile
 import zlib
 from unittest import mock
@@ -408,29 +410,47 @@ class UploadTest(unittest.TestCase):
     BINARY = make_app(hdr=2, api=5, assets=b"a" * (48 * 1024))
     DIGEST = hashlib.sha256(BINARY).hexdigest()
 
-    def report(self, answer, digest=DIGEST):
+    def report(self, status, data=b"", digest=DIGEST, **headers):
+        """The report of a submission whose upload the Worker answers so. Only
+        the connection is faked: urllib handles the answer, redirects included."""
+        def answer(_, request):
+            self.requests.append((request.full_url, request.get_header("Authorization")))
+            message = email.message.Message()
+            for name, value in headers.items():
+                message[name] = value
+            response = urllib.response.addinfourl(io.BytesIO(data), message, request.full_url, status)
+            response.msg = ""
+            return response
+        self.requests = []
         body = form_body(**{"App binary": "```text\nuvstudio-upload:1:%s\n```" % digest,
                             "Screenshot": uvstudio_payload("screen", sample_frame())})
         env = {"COMMUNITY_WORKER_URL": "https://worker.example", "COMMUNITY_WORKER_TOKEN": "secret"}
-        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", side_effect=answer) as opened:
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(urllib.request.HTTPSHandler, "https_open", answer), \
+                mock.patch.object(urllib.request.HTTPHandler, "http_open", answer):
             report = cs.check(body, FW, frozenset(), community=("f4xyz", []))
-        self.assertEqual(opened.call_args.args[0].full_url, "https://worker.example/apps/" + digest)
-        self.assertEqual(opened.call_args.args[0].get_header("Authorization"), "Bearer secret")
+        # One request, to the Worker: its token goes nowhere else.
+        self.assertEqual(self.requests, [("https://worker.example/apps/" + digest, "Bearer secret")])
         return report
 
     def test_reads_the_app_the_issue_names(self):
-        report = self.report(lambda *a, **k: io.BytesIO(self.BINARY))
+        report = self.report(200, self.BINARY)
         self.assertEqual(errors(report), [])
         self.assertEqual((report.app["pages"], report.binary), (14, self.BINARY))
 
     def test_refuses_another_file(self):
-        report = self.report(lambda *a, **k: io.BytesIO(make_app()))
+        report = self.report(200, make_app())
         self.assertIn("not the one this issue names", " ".join(errors(report)))
 
     def test_says_when_the_file_is_gone(self):
-        def gone(request, **_):
-            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
-        self.assertIn("submit it again from UV Studio", " ".join(errors(self.report(gone))))
+        self.assertIn("submit it again from UV Studio", " ".join(errors(self.report(404))))
+
+    def test_never_follows_a_redirect(self):
+        for status in (301, 302, 303, 307, 308):
+            for target in ("https://elsewhere.example/", "http://worker.example/", "/apps/other"):
+                with self.subTest(status=status, target=target):
+                    self.assertIn("could not read the uploaded .app (HTTP %d)" % status,
+                                  " ".join(errors(self.report(status, Location=target))))
 
     def test_the_report_names_the_text_it_checked(self):
         report = cs.Report()

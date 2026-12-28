@@ -241,6 +241,12 @@ def payload(text, kind, limit):
     return data
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects: urllib would send the Worker's token along, to any host."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def upload_request(digest, method="GET"):
     """The Community Worker's answer about an uploaded .app."""
     origin = urlsplit(os.environ.get("COMMUNITY_WORKER_URL", ""))
@@ -251,7 +257,7 @@ def upload_request(digest, method="GET"):
         "https://%s/apps/%s" % (origin.netloc, digest), method=method,
         headers={"Authorization": "Bearer " + token, "User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
             return response.read(APP_FILE_MAX + 1)
     except urllib.error.HTTPError as e:
         if e.code == 404:
