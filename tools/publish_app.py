@@ -14,14 +14,15 @@ GitHub Actions, on the `approved` label of a submission issue:
       closes it. After an update, the issue of the replaced version loses
       its published label and links to this one.
 
-On the `removed` label of the issue of a published app:
+On the `removed` label of the issue of a published app, or when the issue of
+the published version is deleted:
   publish_app.py remove --event EVENT --message FILE --entry JSON
       deletes its apps.json entry and its folder, writes the commit message
       to FILE and the removed entry to JSON. A refusal gets a comment and
-      the label is taken off instead.
+      the label is taken off instead; for a deleted issue it is only printed.
   publish_app.py announce-removal --event EVENT --entry JSON
       once the commit is pushed: comments, takes the published label off
-      and closes the issue if it is open.
+      and closes the issue if it is open. Nothing to do for a deleted issue.
 """
 import argparse
 import base64
@@ -124,13 +125,14 @@ def publish(report, issue, now, root=ROOT):
     return "%s %s %s (#%d)" % ("Update" if old else "Publish", app["name"], app["version"], issue["number"]), old
 
 
-def remove(issue, now, root=ROOT):
+def remove(issue, now, root=ROOT, deleted=False):
     """Take the app of an issue out of the catalog, its entry and its folder;
     the commit message and the removed entry. The issue is the one of its
-    last publication, or any other submission of it by its owner."""
+    last publication, or any other submission of it by its owner. A deleted
+    issue is only the former: tidying up old submissions removes nothing."""
     manifest = load_manifest(root)
     entry = next((e for e in manifest["apps"] if e["issue"] == issue["number"]), None)
-    if entry is None:
+    if entry is None and not deleted:
         app_id = cs.catalog_id(cs.parse_form(issue.get("body")).get("name", ""))
         entry = next((e for e in manifest["apps"] if e["id"] == app_id and
                       e["owner"].lower() == issue["user"]["login"].lower()), None)
@@ -245,6 +247,11 @@ def announce(event, entry_path):
             print("issue #%d of the replaced version: %s" % (old["issue"], e))
 
 
+def is_deleted(event):
+    """The issue is gone: it takes no comment and no label any more."""
+    return event.get("action") == "deleted"
+
+
 def withdraw(event, message_path, entry_path):
     issue, sender = event["issue"], event["sender"]["login"]
     gh = github()
@@ -252,10 +259,11 @@ def withdraw(event, message_path, entry_path):
     try:
         if not can_publish(gh, sender):
             raise PublishError("only maintainers can remove an app.")
-        message, entry = remove(issue, utc_now())
+        message, entry = remove(issue, utc_now(), deleted=is_deleted(event))
     except PublishError as e:
-        comment(gh, number, "❌ Not removed: %s" % e)
-        drop_label(gh, number, REMOVED)
+        if not is_deleted(event):
+            comment(gh, number, "❌ Not removed: %s" % e)
+            drop_label(gh, number, REMOVED)
         print("not removed: %s" % e)
         return
     with open(message_path, "w") as f:
@@ -266,6 +274,8 @@ def withdraw(event, message_path, entry_path):
 
 
 def announce_removal(event, entry_path):
+    if is_deleted(event):
+        return
     issue = event["issue"]
     number = issue["number"]
     gh = github()
@@ -281,7 +291,7 @@ def announce_removal(event, entry_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("step", choices=("prepare", "announce", "remove", "announce-removal"))
-    ap.add_argument("--event", required=True, help="GitHub event JSON of the labeled issue")
+    ap.add_argument("--event", required=True, help="GitHub event JSON of the labeled or deleted issue")
     ap.add_argument("--message", help="prepare, remove: where to write the commit message")
     ap.add_argument("--entry", required=True,
                     help="the replaced (prepare, announce) or removed (remove, announce-removal) catalog entry (JSON)")
