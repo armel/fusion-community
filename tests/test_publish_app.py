@@ -156,6 +156,15 @@ class RemoveTest(unittest.TestCase):
         self.assertEqual([e["id"] for e in self.manifest()["apps"]], ["zedscope"])
         self.assertFalse(os.path.exists(os.path.join(self.root, "apps", "skywatch")))   # every version
 
+    def test_a_deleted_issue_removes_only_the_version_it_published(self):
+        pa.publish(checked("1.1"), issue(7), NOW, self.root)
+        with self.assertRaisesRegex(pa.PublishError, "no app of the community catalog comes from this issue"):
+            pa.remove(issue(3, "f4xyz", "Sky Watch"), NOW, self.root, deleted=True)
+        self.assertEqual(len(self.manifest()["apps"]), 2)
+        message, _ = pa.remove(issue(7, "f4xyz", "Sky Watch"), NOW, self.root, deleted=True)
+        self.assertEqual(message, "Remove Sky Watch 1.1 (#7)")
+        self.assertEqual([e["id"] for e in self.manifest()["apps"]], ["zedscope"])
+
     def test_refusals(self):
         cases = [
             ("not published", issue(9)),
@@ -192,9 +201,11 @@ class AnnounceTest(unittest.TestCase):
                     return comments
                 return {"permission": "write"} if method == "GET" else {}
 
-        publish, load = pa.publish, pa.load_manifest
+        publish, load, remove = pa.publish, pa.load_manifest, pa.remove
         for patch in (mock.patch.object(pa, "github", FakeGitHub),
                       mock.patch.object(pa, "publish", lambda report, issue, now: publish(report, issue, now, self.root)),
+                      mock.patch.object(pa, "remove", lambda issue, now, deleted=False:
+                                        remove(issue, now, self.root, deleted)),
                       mock.patch.object(pa, "load_manifest", lambda root=None: load(self.root)),
                       mock.patch.object(cs, "official_ids", lambda fw, token=None: frozenset({"tetris"}))):
             patch.start()
@@ -228,6 +239,40 @@ class AnnounceTest(unittest.TestCase):
         self.assertIn("**Sky Watch 1.1** (#7) now stands in the Community tab", note)
         self.assertEqual(drop, ("DELETE", "issues/3/labels/published", ""))
 
+    def run_removal(self, action, number, sender="armel"):
+        """The commit message, if any, and the GitHub calls of the remove job."""
+        temp = tempfile.mkdtemp(dir=self.root)
+        message, entry = os.path.join(temp, "message.txt"), os.path.join(temp, "entry.json")
+        event = {"action": action, "sender": {"login": sender},
+                 "issue": {**issue(number, "f4xyz", "Sky Watch"), "state": "closed"}}
+        del self.calls[:]
+        pa.withdraw(event, message, entry)
+        if not os.path.exists(message):
+            return None, [call for call in self.calls if call[0] != "GET"]
+        pa.announce_removal(event, entry)
+        with open(message) as f:
+            return f.read(), [call for call in self.calls if call[0] != "GET"]
+
+    def test_deleting_the_published_issue_removes_the_app(self):
+        self.run_workflow("1.0", 3)
+        self.run_workflow("1.1", 7)
+        # GitHub answers 410 to any call about a deleted issue: there is none.
+        self.assertEqual(self.run_removal("deleted", 3), (None, []))
+        self.assertEqual([e["version"] for e in pa.load_manifest()["apps"]], ["1.1"])
+        with mock.patch.object(pa, "can_publish", lambda gh, login: False):
+            self.assertEqual(self.run_removal("deleted", 7, "f4xyz"), (None, []))
+        self.assertEqual(self.run_removal("deleted", 7), ("Remove Sky Watch 1.1 (#7)\n", []))
+        self.assertEqual(pa.load_manifest()["apps"], [])
+
+    def test_the_removed_label_still_answers_on_the_issue(self):
+        self.run_workflow("1.0", 3)
+        message, calls = self.run_removal("labeled", 3)
+        self.assertEqual(message, "Remove Sky Watch 1.0 (#3)\n")
+        self.assertIn("🗑️ Removed", calls[0][2])
+        message, calls = self.run_removal("labeled", 3)
+        self.assertIsNone(message)
+        self.assertIn("❌ Not removed", calls[0][2])
+
     def test_publishes_only_the_text_the_bot_checked(self):
         calls = self.run_workflow("1.0", 3, checked="the issue before its last edit")
         self.assertIn("the bot has not checked this revision", calls[-2][2])
@@ -249,12 +294,12 @@ class AnnounceTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
-    def test_publication_starts_on_the_approved_label_only(self):
+    def test_publication_starts_on_the_approved_label_only_and_removal_on_a_deletion_too(self):
         with open(os.path.join(ROOT, ".github", "workflows", "publish-app.yml")) as f:
             workflow = f.read()
-        self.assertIn("types: [labeled]", workflow)
+        self.assertIn("types: [labeled, deleted]", workflow)
+        self.assertIn("if: github.event.label.name == 'removed' || github.event.action == 'deleted'", workflow)
         self.assertIn("github.event.label.name == 'approved'", workflow)
-        self.assertIn("github.event.label.name == 'removed'", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("queue: max", workflow)
         self.assertEqual(workflow.count("ref: main"), 2)

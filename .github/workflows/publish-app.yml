@@ -5,11 +5,12 @@ name: Publish or remove app
 # .app and its apps.json entry are committed and the issue is closed; an update
 # also takes the published label off the issue of the version it replaces.
 # "removed" on the issue of a published app deletes its entry and its folder,
-# and the issue says so. The issue only brings data (form fields, the app and its
-# screen), never code that runs here.
+# and the issue says so. Deleting the issue of the published version does the
+# same. The issue only brings data (form fields, the app and its screen), never
+# code that runs here.
 on:
   issues:
-    types: [labeled]
+    types: [labeled, deleted]
 
 permissions:
   contents: write
@@ -61,7 +62,7 @@ jobs:
           COMMUNITY_WORKER_TOKEN: ${{ secrets.COMMUNITY_WORKER_TOKEN }}
 
   remove:
-    if: github.event.label.name == 'removed'
+    if: github.event.label.name == 'removed' || github.event.action == 'deleted'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
