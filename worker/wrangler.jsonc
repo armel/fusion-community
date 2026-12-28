@@ -4,9 +4,15 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
-    "bindings": [{ "name": "SUBMISSIONS", "class_name": "Submission" }]
+    "bindings": [
+      { "name": "SUBMISSIONS", "class_name": "Submission" },
+      { "name": "APP_STORAGE", "class_name": "AppStorage" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Submission"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Submission"] },
+    { "tag": "v2", "new_sqlite_classes": ["AppStorage"] }
+  ],
   "ratelimits": [
     { "name": "SUBMISSION_LIMIT", "namespace_id": "1", "simple": { "limit": 6, "period": 60 } }
   ]

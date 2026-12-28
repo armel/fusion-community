@@ -7,6 +7,7 @@ import { Buffer } from 'node:buffer';
 // the file back by that SHA-256, so what it checks is what the issue names.
 // Nobody signs in here: the author is the GitHub account that opens the issue.
 const MAX_APP = 64 + 3840 + 64 * 4096;
+const MAX_STORAGE = 1_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 const UNREAD = 2 * DAY;       // the issue was never opened
 const RETENTION = 30 * DAY;   // since the bot last read the file
@@ -44,8 +45,12 @@ function isApp(bytes) {
     64 + bytes.readUInt32LE(8) + bytes.readUInt16LE(60) === bytes.length;
 }
 
-function stored(env, id, init) {
+function legacyStorage(env, id, init) {
   return env.SUBMISSIONS.get(env.SUBMISSIONS.idFromName(id)).fetch('https://app.internal/', init);
+}
+
+function stored(env, id, init) {
+  return env.APP_STORAGE.get(env.APP_STORAGE.idFromName('community')).fetch('https://app.internal/' + id, init);
 }
 
 async function upload(request, env) {
@@ -54,7 +59,9 @@ async function upload(request, env) {
   const bytes = await readBody(request);
   if (!isApp(bytes)) throw new HttpError(400, 'invalid_app');
   const id = createHash('sha256').update(bytes).digest('hex');
-  if (!(await stored(env, id, { method: 'PUT', body: bytes })).ok) throw new HttpError(502, 'storage_error');
+  const result = await stored(env, id, { method: 'PUT', body: bytes });
+  if (result.status === 507) throw new HttpError(507, 'storage_full');
+  if (!result.ok) throw new HttpError(502, 'storage_error');
   return json({ id }, 201);
 }
 
@@ -71,7 +78,13 @@ export default {
       const id = /^\/apps\/([0-9a-f]{64})$/.exec(pathname)?.[1];
       if (id && ['GET', 'DELETE'].includes(request.method)) {
         if (!isBot(request, env)) throw new HttpError(403, 'forbidden');
-        return await stored(env, id, { method: request.method });
+        const init = { method: request.method };
+        const current = await stored(env, id, init);
+        if (request.method === 'GET' && current.status !== 404) return current;
+        if (!current.ok && current.status !== 404) return current;
+        // Keep pending uploads made before this namespace was added readable and removable.
+        const previous = await legacyStorage(env, id, init);
+        return current.ok && previous.status === 404 ? current : previous;
       }
       return json({ error: 'not_found' }, 404);
     } catch (error) {
@@ -79,6 +92,79 @@ export default {
     }
   }
 };
+
+// Every new upload goes through the same SQLite database. The size check
+// and the write are in one synchronous transaction, even for concurrent uploads.
+export class AppStorage {
+  constructor(ctx) {
+    this.storage = ctx.storage;
+    this.sql = this.storage.sql;
+    this.initialized = false;
+  }
+
+  initialize() {
+    if (this.initialized) return;
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, app BLOB NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID'
+    );
+    this.sql.exec('CREATE INDEX IF NOT EXISTS apps_expiry ON apps (expires)');
+    this.initialized = true;
+  }
+
+  async scheduleExpiry() {
+    const next = this.sql.exec('SELECT expires FROM apps ORDER BY expires LIMIT 1').toArray()[0];
+    if (next) {
+      await this.storage.setAlarm(next.expires);
+    } else {
+      this.initialized = false;
+      await Promise.all([this.storage.deleteAlarm(), this.storage.deleteAll()]);
+    }
+  }
+
+  async fetch(request) {
+    const id = new URL(request.url).pathname.slice(1);
+    if (request.method === 'PUT') {
+      const app = await request.arrayBuffer();
+      this.initialize();
+      try {
+        this.storage.transactionSync(() => {
+          this.sql.exec(
+            'INSERT INTO apps (id, app, expires) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET expires = MAX(apps.expires, excluded.expires)',
+            id, app, Date.now() + UNREAD
+          );
+          if (this.sql.databaseSize > MAX_STORAGE) throw new HttpError(507, 'storage_full');
+        });
+      } catch (error) {
+        if (error instanceof HttpError) return json({ error: error.message }, error.status);
+        throw error;
+      }
+      await this.scheduleExpiry();
+      return json({});
+    }
+
+    this.initialize();
+    if (request.method === 'DELETE') {
+      const removed = this.sql.exec('DELETE FROM apps WHERE id = ? RETURNING id', id).toArray();
+      await this.scheduleExpiry();
+      return removed.length ? json({}) : json({ error: 'not_found' }, 404);
+    }
+
+    const now = Date.now();
+    const row = this.sql.exec(
+      'UPDATE apps SET expires = ? WHERE id = ? AND expires > ? RETURNING app',
+      now + RETENTION, id, now
+    ).toArray()[0];
+    await this.scheduleExpiry();
+    if (!row) return json({ error: 'not_found' }, 404);
+    return new Response(row.app, { headers: { ...HEADERS, 'Content-Type': 'application/octet-stream' } });
+  }
+
+  async alarm() {
+    this.initialize();
+    this.sql.exec('DELETE FROM apps WHERE expires <= ?', Date.now());
+    await this.scheduleExpiry();
+  }
+}
 
 // One uploaded file, erased by its alarm.
 export class Submission {
