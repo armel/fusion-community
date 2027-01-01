@@ -23,6 +23,16 @@ the published version is deleted:
   publish_app.py announce-removal --event EVENT --entry JSON
       once the commit is pushed: comments, takes the published label off
       and closes the issue if it is open. Nothing to do for a deleted issue.
+
+On the `tk11-ok` label of the issue of a published version, which a maintainer
+tested on a TK11:
+  publish_app.py qualify --event EVENT --message FILE --entry JSON
+      adds the TK11 to the radios of its apps.json entry, writes the commit
+      message to FILE and the entry to JSON. Before the publication, the label
+      waits for it: `prepare` reads it. A refusal gets a comment and the label
+      is taken off.
+  publish_app.py announce-qualification --event EVENT --entry JSON
+      once the commit is pushed: comments.
 """
 import argparse
 import base64
@@ -44,6 +54,7 @@ MAINTAINERS = ("admin", "maintain", "write")
 APPROVED = "approved"
 PUBLISHED = ("published", "0e8a16", "The app is in the community catalog")
 REMOVED = "removed"
+TK11_OK = "tk11-ok"
 
 
 class PublishError(Exception):
@@ -63,6 +74,11 @@ def save_manifest(manifest, root=ROOT):
     with open(os.path.join(root, MANIFEST), "w") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
         f.write("\n")
+
+
+def with_tk11(radios):
+    """The radios a version is listed for once it is tested on a TK11 too."""
+    return [radio for radio in cs.RADIOS.values() if radio in radios or radio == "tk11"]
 
 
 def publish(report, issue, now, root=ROOT):
@@ -109,11 +125,15 @@ def publish(report, issue, now, root=ROOT):
         "description": " ".join(f["description"].split()),
         "source": f["source"],
         "firmware": f["firmware"],
+        # the radios UV Studio lists this version for
+        "radios": cs.listed_radios(f),
         # the 1024 LCD bytes, base64 like UV Studio's js/app-screens.js
         "screen": base64.b64encode(report.frame).decode(),
         "issue": issue["number"],
         "published": now,
     }
+    if any(label["name"] == TK11_OK for label in issue.get("labels", [])):
+        entry["radios"] = with_tk11(entry["radios"])
     # A header version 2 app runs only on the firmwares with the app pool: the
     # header version 1 version it replaces stays for the others, its file kept.
     legacy = cs.legacy_variant(old) if old and app["hdr"] >= 2 else None
@@ -146,6 +166,23 @@ def remove(issue, now, root=ROOT, deleted=False):
     manifest["updated"] = now
     save_manifest(manifest, root)
     return "Remove %s %s (#%d)" % (entry["name"], entry["version"], issue["number"]), entry
+
+
+def qualify(issue, now, root=ROOT):
+    """Add the TK11 to the radios of the version an issue published; the commit
+    message, None when the TK11 is already there, and the entry. Only the issue
+    of the published version will do: a test counts for the version it was made on."""
+    manifest = load_manifest(root)
+    entry = next((e for e in manifest["apps"] if e["issue"] == issue["number"]), None)
+    if entry is None:
+        raise PublishError("the version of this issue is not in the community catalog. Put the label on the "
+                           "issue of the published version.")
+    if "tk11" in entry.get("radios", []):
+        return None, entry
+    entry["radios"] = with_tk11(entry.get("radios", cs.FIRST_RADIOS))
+    manifest["updated"] = now
+    save_manifest(manifest, root)
+    return "List %s %s for the TK11 (#%d)" % (entry["name"], entry["version"], issue["number"]), entry
 
 
 def utc_now():
@@ -288,17 +325,55 @@ def announce_removal(event, entry_path):
         gh.call("PATCH", "issues/%d" % number, {"state": "closed", "state_reason": "not_planned"})
 
 
+def add_tk11(event, message_path, entry_path):
+    issue, sender = event["issue"], event["sender"]["login"]
+    gh = github()
+    number = issue["number"]
+    try:
+        if not can_publish(gh, sender):
+            raise PublishError("only maintainers can list an app for the TK11.")
+        try:
+            message, entry = qualify(issue, utc_now())
+        except PublishError:
+            if issue["state"] != "open":
+                raise
+            print("not published yet: the label counts once the submission is approved")
+            return
+    except PublishError as e:
+        comment(gh, number, "❌ Not listed for the TK11: %s" % e)
+        drop_label(gh, number, TK11_OK)
+        print("not listed: %s" % e)
+        return
+    if message is None:
+        print("already listed for the TK11")
+        return
+    with open(message_path, "w") as f:
+        f.write(message + "\n")
+    with open(entry_path, "w") as f:
+        json.dump(entry, f)
+    print(message)
+
+
+def announce_tk11(event, entry_path):
+    with open(entry_path) as f:
+        entry = json.load(f)
+    comment(github(), event["issue"]["number"], "✅ Tested on a TK11: **%s %s** is now in the Community tab of "
+            "UV Studio for this radio too." % (cs.esc(entry["name"]), cs.esc(entry["version"])))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("step", choices=("prepare", "announce", "remove", "announce-removal"))
+    ap.add_argument("step", choices=("prepare", "announce", "remove", "announce-removal", "qualify",
+                                         "announce-qualification"))
     ap.add_argument("--event", required=True, help="GitHub event JSON of the labeled or deleted issue")
-    ap.add_argument("--message", help="prepare, remove: where to write the commit message")
+    ap.add_argument("--message", help="prepare, remove, qualify: where to write the commit message")
     ap.add_argument("--entry", required=True,
-                    help="the replaced (prepare, announce) or removed (remove, announce-removal) catalog entry (JSON)")
+                    help="the replaced (prepare, announce), removed (remove, announce-removal) or qualified "
+                         "(qualify, announce-qualification) catalog entry (JSON)")
     args = ap.parse_args()
     with open(args.event) as f:
         event = json.load(f)
-    if args.step in ("prepare", "remove") and not args.message:
+    if args.step in ("prepare", "remove", "qualify") and not args.message:
         ap.error("%s needs --message" % args.step)
     if args.step == "prepare":
         prepare(event, args.message, args.entry)
@@ -306,8 +381,12 @@ def main():
         announce(event, args.entry)
     elif args.step == "remove":
         withdraw(event, args.message, args.entry)
-    else:
+    elif args.step == "announce-removal":
         announce_removal(event, args.entry)
+    elif args.step == "qualify":
+        add_tk11(event, args.message, args.entry)
+    else:
+        announce_tk11(event, args.entry)
 
 
 if __name__ == "__main__":

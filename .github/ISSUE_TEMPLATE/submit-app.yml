@@ -46,6 +46,15 @@ body:
       placeholder: Track satellite passes and show the next one.
     validations:
       required: true
+  - type: checkboxes
+    id: radios
+    attributes:
+      label: Works on
+      description: The radios this version works on, one at least. UV Studio lists the app for these radios only. The GPS, the Si4732 and the Bluetooth are on the UV-K10 Pro alone.
+      options:
+        - label: UV-K1 / UV-K5 V3
+        - label: UV-K10 Pro
+        - label: TK11
   - type: input
     id: firmware
     attributes:

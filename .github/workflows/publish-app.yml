@@ -6,8 +6,9 @@ name: Publish or remove app
 # also takes the published label off the issue of the version it replaces.
 # "removed" on the issue of a published app deletes its entry and its folder,
 # and the issue says so. Deleting the issue of the published version does the
-# same. The issue only brings data (form fields, the app and its screen), never
-# code that runs here.
+# same. "tk11-ok" on the issue of a published app adds the TK11 to the radios
+# that list it. The issue only brings data (form fields, the app and its
+# screen), never code that runs here.
 on:
   issues:
     types: [labeled, deleted]
@@ -89,5 +90,36 @@ jobs:
           echo "removed=true" >> "$GITHUB_OUTPUT"
       - if: steps.push.outputs.removed == 'true'
         run: python tools/publish_app.py announce-removal --event "$GITHUB_EVENT_PATH" --entry "$RUNNER_TEMP/entry.json"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  tk11:
+    if: github.event.action == 'labeled' && github.event.label.name == 'tk11-ok'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The issue is read from the event file, never interpolated into the shell.
+      - run: python tools/publish_app.py qualify --event "$GITHUB_EVENT_PATH" --message "$RUNNER_TEMP/message.txt" --entry "$RUNNER_TEMP/entry.json"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - id: push
+        name: Commit and push
+        run: |
+          if [ ! -f "$RUNNER_TEMP/message.txt" ]; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps.json
+          git commit --quiet -F "$RUNNER_TEMP/message.txt"
+          git pull --quiet --rebase origin main
+          git push --quiet origin HEAD:main
+          echo "qualified=true" >> "$GITHUB_OUTPUT"
+      - if: steps.push.outputs.qualified == 'true'
+        run: python tools/publish_app.py announce-qualification --event "$GITHUB_EVENT_PATH" --entry "$RUNNER_TEMP/entry.json"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

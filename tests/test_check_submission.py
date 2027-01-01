@@ -13,7 +13,9 @@ from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_submission as cs  # noqa: E402
+from test_k10_hardware import GPIOB, i2c, service  # noqa: E402
 
 try:
     from PIL import Image
@@ -87,12 +89,23 @@ def viewer_png(frame, pixel_size=7, lcd=True, ink=(0, 0, 0), paper=(242, 242, 24
     return buffer.getvalue()
 
 
+def radios_field(*ticked):
+    """The "Works on" boxes, as GitHub's form and UV Studio write them."""
+    return "\n".join("- [%s] %s" % ("X" if label in ticked else " ", label) for label in cs.RADIOS)
+
+
+def without_radios(body):
+    """The body of a submission that predates the "Works on" field."""
+    return re.sub(r"### Works on\n.*?\n\n(?=### )", "", body, flags=re.S)
+
+
 def form_body(**fields):
     values = {
         "App name": "Sky Watch",
         "Author": "F4XYZ",
         "Category": "Tools",
         "Description": "Track satellite passes and show the next one.",
+        "Works on": radios_field("UV-K1 / UV-K5 V3"),
         "Firmware tested": "v7.0.0 Fusion",
         "Source code": "_No response_",
         "Screenshot": '<img width="768" alt="shot" src="%s" />' % SHOT_URL,
@@ -247,6 +260,70 @@ class SubmissionTest(unittest.TestCase):
         report = run(body=form_body(**{"Firmware tested": "_No response_"}))
         self.assertEqual(errors(report), [])
         self.assertIn("| Tested on | not given |", cs.render(report, FW))
+
+    def test_radios_it_works_on(self):
+        for ticked, expected in (
+                (("UV-K1 / UV-K5 V3",), ["k1k5v3"]),
+                (("UV-K10 Pro", "TK11"), ["k10pro", "tk11"]),
+                (("TK11",), ["tk11"])):
+            with self.subTest(ticked):
+                report = run(body=form_body(**{"Works on": radios_field(*ticked)}))
+                self.assertEqual(errors(report), [])
+                self.assertEqual(cs.listed_radios(report.fields), expected)
+                self.assertIn(("ok", "UV Studio lists it for: " + ", ".join(ticked)), report.lines)
+                self.assertIn("| Works on | %s |" % ", ".join(ticked), cs.render(report, FW))
+
+    def test_one_radio_at_least(self):
+        for value in (radios_field(), "_No response_", "- [X] UV-K5"):
+            with self.subTest(value):
+                found, = errors(run(body=form_body(**{"Works on": value})))
+                self.assertIn("**Works on**", found)
+
+    def test_submission_without_the_radios_field(self):
+        body = without_radios(form_body())
+        self.assertNotIn("Works on", body)
+        report = run(body=body)
+        self.assertEqual(errors(report), [])
+        self.assertIsNone(cs.declared_radios(report.fields))
+        self.assertIn(("ok", "UV Studio lists it for: UV-K1 / UV-K5 V3, UV-K10 Pro "
+                             "(the submission does not say which radios it works on)"), report.lines)
+        self.assertIn("| Works on | not given |", cs.render(report, FW))
+
+    def test_update_that_loses_a_radio(self):
+        old = {"id": "skywatch", "name": "Sky Watch", "version": "0.9", "owner": "f4xyz", "issue": 3, "hdr": 1}
+        every = dict(old, radios=["k1k5v3", "k10pro", "tk11"])
+
+        def warnings(entry, *ticked, owner="f4xyz", hdr=1):
+            app = zipped({"SkyWatch.app": make_app(hdr=hdr, api=5 if hdr == 2 else 3)})
+            report = run(body=form_body(**{"Works on": radios_field(*ticked)}), app=app,
+                         community=(owner, [entry]))
+            return [text for mark, text in report.lines if mark == "warning"]
+        lost = "No longer listed for: %s. The published 0.9 is; tick it too if this version works there"
+        self.assertEqual(warnings(every, "UV-K10 Pro"), [lost % "UV-K1 / UV-K5 V3, TK11"])
+        self.assertEqual(warnings(every, *cs.RADIOS), [])
+        # published before the form asked
+        self.assertEqual(warnings(old, "UV-K10 Pro"), [lost % "UV-K1 / UV-K5 V3"])
+        self.assertEqual(warnings(old, "UV-K1 / UV-K5 V3", "UV-K10 Pro"), [])
+        # the header version 1 version kept beside a header version 2 one still serves its radios
+        self.assertEqual(warnings(every, "UV-K10 Pro", hdr=2), [])
+        # refused: someone else's app loses nothing
+        self.assertEqual(warnings(every, "UV-K10 Pro", owner="someone"), [])
+
+    def test_app_that_uses_the_hardware_of_the_uv_k10_pro(self):
+        app = zipped({"SkyWatch.app": make_app(code=service(412, 8) + i2c(GPIOB, 0x22, 0x23))})
+        uses = "Uses the GPS and the Si4732 of the UV-K10 Pro, and is listed for: %s. Ask its author how it does without"
+        k1, k10, tk11 = cs.RADIOS
+        for ticked, expected in (((k10,), []), ((k1, k10), [uses % k1]), ((k1, k10, tk11), [uses % (k1 + ", " + tk11)])):
+            with self.subTest(ticked):
+                report = run(body=form_body(**{"Works on": radios_field(*ticked)}), app=app)
+                self.assertEqual(errors(report), [])
+                # a warning only: the author decides
+                self.assertIn(("ok", "UV Studio lists it for: " + ", ".join(ticked)), report.lines)
+                self.assertEqual([text for mark, text in report.lines if mark == "warning"], expected)
+        # in a leaf of a paged app too
+        leaf = service(412, 9) * 100
+        app = zipped({"SkyWatch.app": make_app(hdr=2, api=5, flags=0x1001, code=paged_code(leaves=(leaf,)))})
+        self.assertEqual(run(app=app).app["hardware"], ["GPS"])
 
     def test_body_without_the_form(self):
         report = run(body="Here is my app, please add it.")
@@ -467,6 +544,9 @@ class FormTest(unittest.TestCase):
         self.assertEqual(labels, list(cs.FIELDS))
         self.assertEqual(template.count("          required: true"), cs.CHECKBOXES)
         self.assertEqual(re.findall(r"^ {8}- (\w+)$", template, re.M), list(cs.CATEGORIES))
+        radios = template.split("    id: radios\n")[1].split("\n  - type:")[0]
+        self.assertEqual(re.findall(r"^ {8}- label: (.+)$", radios, re.M), list(cs.RADIOS))
+        self.assertEqual(list(FW["radios"]), list(cs.RADIOS))
         # the workflow starts on the binary field's heading
         with open(os.path.join(ROOT, ".github", "workflows", "check-submission.yml")) as f:
             self.assertIn("'### App binary'", f.read())

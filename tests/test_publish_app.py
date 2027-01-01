@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -13,7 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_submission as cs  # noqa: E402
 import publish_app as pa  # noqa: E402
-from test_check_submission import FW, form_body, make_app, sample_frame, uvstudio_payload  # noqa: E402
+from test_check_submission import (FW, form_body, make_app, radios_field, sample_frame,  # noqa: E402
+                                   uvstudio_payload, without_radios)
 
 NOW = "2026-10-27T19:00:00Z"
 
@@ -29,6 +31,10 @@ def submission_body(version="1.0", name="Sky Watch", hdr=1, **fields):
 def checked(version="1.0", name="Sky Watch", hdr=1, **fields):
     """The report of a submission made by UV Studio."""
     return cs.check(submission_body(version, name, hdr, **fields), FW, frozenset({"tetris"}))
+
+
+def works_on(*radios):
+    return {"Works on": radios_field(*radios)}
 
 
 def issue(number=3, login="f4xyz", name=None):
@@ -100,6 +106,45 @@ class PublishTest(unittest.TestCase):
         entry, = self.manifest()["apps"]
         self.assertEqual(entry["hdr"], 2)
         self.assertNotIn("legacy", entry)
+
+    def test_radios_of_a_version(self):
+        pa.publish(checked("1.0", **works_on("UV-K1 / UV-K5 V3", "TK11")), issue(3), NOW, self.root)
+        self.assertEqual(self.manifest()["apps"][0]["radios"], ["k1k5v3", "tk11"])
+        # an update says again what it works on, the version 1 app keeps its own radios
+        pa.publish(checked("1.1", hdr=2, **works_on("UV-K10 Pro")), issue(7), NOW, self.root)
+        entry, = self.manifest()["apps"]
+        self.assertEqual((entry["radios"], entry["legacy"]["radios"]), (["k10pro"], ["k1k5v3", "tk11"]))
+        # the label of a maintainer, put before the publication
+        labels = {"labels": [{"name": "approved"}, {"name": "tk11-ok"}]}
+        pa.publish(checked("1.2", **works_on("UV-K10 Pro")), {**issue(8), **labels}, NOW, self.root)
+        self.assertEqual(self.manifest()["apps"][0]["radios"], ["k10pro", "tk11"])
+
+    def test_submission_that_does_not_say_the_radios(self):
+        report = cs.check(without_radios(submission_body()), FW, frozenset())
+        pa.publish(report, issue(3), NOW, self.root)
+        self.assertEqual(self.manifest()["apps"][0]["radios"], ["k1k5v3", "k10pro"])
+
+    def test_tk11_qualification(self):
+        pa.publish(checked("1.0"), issue(3), NOW, self.root)
+        # an app published before the form asked
+        manifest = self.manifest()
+        del manifest["apps"][0]["radios"]
+        pa.save_manifest(manifest, self.root)
+        before, = self.manifest()["apps"]
+        later = "2026-10-28T08:00:00Z"
+        message, entry = pa.qualify(issue(3), later, self.root)
+        self.assertEqual(message, "List Sky Watch 1.0 for the TK11 (#3)")
+        manifest = self.manifest()
+        self.assertEqual(manifest["updated"], later)
+        # nothing else changes, its publication date included
+        self.assertEqual(manifest["apps"], [{**before, "radios": ["k1k5v3", "k10pro", "tk11"]}])
+        self.assertEqual(entry, manifest["apps"][0])
+        self.assertIsNone(pa.qualify(issue(3), later, self.root)[0])
+        # an older version was tested, not the one now published
+        pa.publish(checked("1.1"), issue(7), NOW, self.root)
+        with self.assertRaisesRegex(pa.PublishError, "issue of the published version"):
+            pa.qualify(issue(3, "f4xyz", "Sky Watch"), later, self.root)
+        self.assertEqual(self.manifest()["apps"][0]["radios"], ["k1k5v3"])
 
     def test_refusals(self):
         pa.publish(checked("1.2"), issue(), NOW, self.root)
@@ -201,11 +246,12 @@ class AnnounceTest(unittest.TestCase):
                     return comments
                 return {"permission": "write"} if method == "GET" else {}
 
-        publish, load, remove = pa.publish, pa.load_manifest, pa.remove
+        publish, load, remove, qualify = pa.publish, pa.load_manifest, pa.remove, pa.qualify
         for patch in (mock.patch.object(pa, "github", FakeGitHub),
                       mock.patch.object(pa, "publish", lambda report, issue, now: publish(report, issue, now, self.root)),
                       mock.patch.object(pa, "remove", lambda issue, now, deleted=False:
                                         remove(issue, now, self.root, deleted)),
+                      mock.patch.object(pa, "qualify", lambda issue, now: qualify(issue, now, self.root)),
                       mock.patch.object(pa, "load_manifest", lambda root=None: load(self.root)),
                       mock.patch.object(cs, "official_ids", lambda fw, token=None: frozenset({"tetris"}))):
             patch.start()
@@ -273,6 +319,42 @@ class AnnounceTest(unittest.TestCase):
         self.assertIsNone(message)
         self.assertIn("❌ Not removed", calls[0][2])
 
+    def run_tk11(self, number, state="closed"):
+        """The commit message, if any, and the GitHub calls of the tk11 job."""
+        temp = tempfile.mkdtemp(dir=self.root)
+        message, entry = os.path.join(temp, "message.txt"), os.path.join(temp, "entry.json")
+        event = {"action": "labeled", "sender": {"login": "armel"},
+                 "issue": {**issue(number, "f4xyz", "Sky Watch"), "state": state}}
+        del self.calls[:]
+        pa.add_tk11(event, message, entry)
+        if os.path.exists(message):
+            pa.announce_tk11(event, entry)
+            with open(message) as f:
+                message = f.read()
+        else:
+            message = None
+        return message, [call for call in self.calls if call[0] != "GET"]
+
+    def test_the_tk11_label(self):
+        # before the publication, the label waits for it
+        self.assertEqual(self.run_tk11(3, "open"), (None, []))
+        self.run_workflow("1.0", 3)
+        message, calls = self.run_tk11(3)
+        self.assertEqual(message, "List Sky Watch 1.0 for the TK11 (#3)\n")
+        (method, path, text), = calls
+        self.assertEqual((method, path), ("POST", "issues/3/comments"))
+        self.assertIn("Tested on a TK11: **Sky Watch 1.0**", text)
+        self.assertEqual(self.run_tk11(3), (None, []))   # already there
+        message, calls = self.run_tk11(9)
+        self.assertIsNone(message)
+        self.assertIn("❌ Not listed for the TK11", calls[0][2])
+        self.assertEqual(calls[1][:2], ("DELETE", "issues/9/labels/tk11-ok"))
+        self.run_workflow("1.1", 7)
+        with mock.patch.object(pa, "can_publish", lambda gh, login: False):
+            message, calls = self.run_tk11(7)
+        self.assertIsNone(message)
+        self.assertIn("only maintainers", calls[0][2])
+
     def test_publishes_only_the_text_the_bot_checked(self):
         calls = self.run_workflow("1.0", 3, checked="the issue before its last edit")
         self.assertIn("the bot has not checked this revision", calls[-2][2])
@@ -302,10 +384,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("github.event.label.name == 'approved'", workflow)
         self.assertIn("contents: write", workflow)
         self.assertIn("queue: max", workflow)
-        self.assertEqual(workflow.count("ref: main"), 2)
+        self.assertIn("if: github.event.action == 'labeled' && github.event.label.name == '%s'" % pa.TK11_OK, workflow)
+        self.assertEqual(workflow.count("ref: main"), 3)
         # the steps read the issue from the event file, never from an expression
         for steps in workflow.split("steps:")[1:]:
-            self.assertNotIn("github.event.issue", steps.split("\n  remove:")[0])
+            self.assertNotIn("github.event.issue", re.split(r"\n  \w+:\n", steps)[0])
         with open(os.path.join(ROOT, pa.MANIFEST)) as f:
             self.assertEqual(json.load(f)["format"], 1)
 

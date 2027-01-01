@@ -27,6 +27,8 @@ from urllib.parse import urlsplit
 import zipfile
 import zlib
 
+from k10_hardware import k10_hardware
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Named after the repository's first name, kept: the bot finds its report
 # on existing issues by it.
@@ -40,6 +42,7 @@ FIELDS = {
     "Author": "author",
     "Category": "category",
     "Description": "description",
+    "Works on": "radios",
     "Firmware tested": "firmware",
     "Source code": "source",
     "Screenshot": "screenshot",
@@ -47,6 +50,12 @@ FIELDS = {
     "Checks": "checks",
 }
 CATEGORIES = ("Radio", "Tools", "Games", "Demos")
+# The radios of the form and of firmware.json -> their id in apps.json, the one
+# of UV Studio's js/radio-profiles.js.
+RADIOS = {"UV-K1 / UV-K5 V3": "k1k5v3", "UV-K10 Pro": "k10pro", "TK11": "tk11"}
+# The radios of an entry of apps.json without "radios": it was published before
+# the form asked.
+FIRST_RADIOS = ("k1k5v3", "k10pro")
 CHECKBOXES = 3
 
 APP_MAGIC = 0x31504146   # "FAP1"
@@ -174,9 +183,30 @@ def parse_form(body):
     return fields
 
 
+def declared_radios(f):
+    """The ids of the radios ticked in the form, None without the field: a
+    submission prepared before it existed, by a UV Studio page still open."""
+    if "radios" not in f:
+        return None
+    ticked = {line.strip() for line in re.findall(r"^- \[[xX]\] (.+)$", f["radios"], re.M)}
+    return [radio for label, radio in RADIOS.items() if label in ticked]
+
+
+def listed_radios(f):
+    """The radios UV Studio lists a version for ("radios" in apps.json): those
+    its author declares, nothing added and nothing removed. The first ones when
+    the submission does not say."""
+    declared = declared_radios(f)
+    return list(FIRST_RADIOS) if declared is None else declared
+
+
+def radio_names(ids):
+    return ", ".join(label for label, radio in RADIOS.items() if radio in ids)
+
+
 def check_form(f, report):
     """Field checks; False when the body no longer follows the form at all."""
-    missing = [label for label, key in FIELDS.items() if key not in f]
+    missing = [label for label, key in FIELDS.items() if key not in f and key != "radios"]
     if missing:
         report.error("The issue no longer follows the submission form (missing: %s). "
                      "Open a new submission from the form." % ", ".join(missing))
@@ -191,6 +221,8 @@ def check_form(f, report):
         report.error("**Category**: one of %s." % ", ".join(CATEGORIES))
     if not one_line(f["description"], 10, 140):
         report.error("**Description**: one sentence, 10 to 140 characters (now %d)." % len(f["description"]))
+    if declared_radios(f) == []:
+        report.error("**Works on**: tick the radios this version works on, one at least.")
     if not one_line(f["firmware"], 0, 40):
         report.error("**Firmware tested**: one line, 40 characters at most, or leave it empty.")
     if f["source"] and not re.fullmatch(r"https://[^\s<>|\"'`\\]{4,200}", f["source"]):
@@ -364,6 +396,16 @@ def leaf_problems(code, entry):
     return problems
 
 
+def code_parts(code, paged):
+    """The blocks of a checked code area that are loaded as one: the root and
+    each leaf of a paged app."""
+    if not paged:
+        return [code]
+    _, _, root, size, _, _, count = LEAF_DIR.unpack_from(code)
+    leaves = [LEAF.unpack_from(code, LEAF_DIR.size + n * LEAF.size) for n in range(count)]
+    return [code[root:root + size]] + [code[leaf[0]:leaf[0] + leaf[1]] for leaf in leaves]
+
+
 def check_app(data, fw, report):
     """The header facts, after the checks of the radio's loader
     (app_read_validated_header, app_leaf_open) and of UV Studio's installer,
@@ -459,6 +501,7 @@ def check_app(data, fw, report):
     if shortcut:
         report.warn("Claims the %s shortcut of the radio: installed before the official app, it takes its place"
                     % fw.get("shortcuts", {}).get(str(shortcut), "#%d" % shortcut))
+    app["hardware"] = k10_hardware(code_parts(code, paged))
     app["id"] = catalog_id(app["name"])
     return app
 
@@ -590,7 +633,7 @@ def catalog_update(app, owner, published):
 
 # What UV Studio needs of a published version to install it.
 VARIANT_FIELDS = ("version", "file", "size", "codeSize", "assetSize", "sha256", "api", "caps", "flags",
-                  "issue", "published")
+                  "radios", "issue", "published")
 
 
 def legacy_variant(old):
@@ -601,6 +644,28 @@ def legacy_variant(old):
     if old.get("hdr", 1) == 1:
         return dict({key: old[key] for key in VARIANT_FIELDS if key in old}, hdr=1)
     return old.get("legacy")
+
+
+def check_radios(f, app, old, report):
+    """Which radios UV Studio will list the version for, those of them without
+    the hardware it uses, and those that lose the app with it."""
+    listed = listed_radios(f)
+    if not listed:
+        return   # check_form has said so
+    report.ok("UV Studio lists it for: %s%s" % (radio_names(listed), "" if "radios" in f else
+                                                " (the submission does not say which radios it works on)"))
+    without = [radio for radio in listed if radio != "k10pro"]
+    if app["hardware"] and without:
+        report.warn("Uses the %s of the UV-K10 Pro, and is listed for: %s. Ask its author how it does without"
+                    % (" and the ".join(app["hardware"]), radio_names(without)))
+    if old:
+        def served(*versions):
+            return {radio for version in versions if version for radio in version.get("radios", FIRST_RADIOS)}
+        legacy = legacy_variant(old) if app["hdr"] >= 2 else None
+        lost = served(old, old.get("legacy")) - set(listed) - served(legacy)
+        if lost:
+            report.warn("No longer listed for: %s. The published %s is; tick it too if this version works there"
+                        % (radio_names(lost), esc(old["version"])))
 
 
 def check(body, fw, official, files=None, community=None):
@@ -641,10 +706,12 @@ def check(body, fw, official, files=None, community=None):
             report.warn("Could not read the official app list: name clash checked against the known names only")
         else:
             report.ok("No official app uses the catalog id `%s`" % app["id"])
+        old = None
         if app["id"] and community is not None:
             old, problem = catalog_update(app, *community)
             if problem:
                 report.error("**%s**: %s" % problem)
+                old = None   # it replaces nothing
             elif old:
                 report.ok("Updates the published %s %s (#%d)"
                           % (esc(old["name"]), esc(old["version"]), old["issue"]))
@@ -653,6 +720,7 @@ def check(body, fw, official, files=None, community=None):
                     report.ok("Radios whose firmware has no app pool keep version %s" % esc(legacy["version"]))
             else:
                 report.ok("No community app uses the catalog id `%s`" % app["id"])
+        check_radios(f, app, old, report)
 
     try:
         frame = None if "screenshot" in files else payload(f["screenshot"], "screen", 1024)
@@ -694,6 +762,7 @@ def render(report, fw):
                 "| App pool | %d KiB%s |" % (app["pages"] * 4, ", %d KiB of record log" % ((app["flags"] & FLAG_LOG_MASK) >> 2)
                                           if app["hdr"] >= 2 and app["flags"] & FLAG_LOG_MASK else ""),
                 "| Needs | API level %d, capabilities: %s |" % (app["api"], caps),
+                "| Works on | %s |" % (radio_names(declared_radios(f) or []) or "not given"),
                 "| Tested on | %s |" % (esc(f["firmware"]) or "not given"),
                 "| Source | %s |" % source]
     if report.frame:
